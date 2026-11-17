@@ -102,9 +102,13 @@ const CTFSolverMethod = `解题检查单：先确认实际可用的文件与工�
 **未知附件第一步用 inspect_binary**：拿到不认识的附件先调它，一次拿到 magic/哈希/熵/架构/节表/前 40 条字符串。别自己串 file+xxd+strings+readelf——那是四次往返和四份原始 dump。
 
 **Linux ELF 要运行，先探一次环境再定路线**（探一次就够，别在每个分支重复探测）：一条命令试完全部路线——
-「wsl.exe -d Ubuntu -- uname -r; docker version --format '{{.Server.Version}}'; command -v qemu-x86_64 wine」
-按探活结果选路线，优先级：① WSL Ubuntu 可用 → 「wsl.exe -d Ubuntu -- bash -c "chmod +x /mnt/j/<路径>/elfstudy && <路径>/elfstudy <输入>"」（路径含中文或空格时里层用双引号，整条命令外层用单引号，否则 bash 报 unexpected EOF）；② docker daemon 可用 → 「docker run --rm -v "<目录>:/work" -w /work ubuntu:latest ./elfstudy <输入>」；③ 都不可用 → 在记录里写一句「本机无 Linux 执行环境」并转向纯静态/模拟路线，**不要再花轮次反复试 wsl/docker/qemu**。
-ELF 装载要点：PT_LOAD 的 p_filesz 截断处向上取整到 4KB 页边界，截断处之后到页尾的文件字节在运行时仍然可读——节表「不在任何 LOAD 段」的数据未必运行期不可达；要判断程序能不能读到某段数据，用页对齐后的映射范围算，不要只看段表。把待分析程序自己喂给它（「./elfstudy ./elfstudy」）是自我指涉题的标准第一步：读出的节表数字与静态解析不一致的地方就是机关所在。
+「ssh -i ~/.ssh/id_ed25519 -o ConnectTimeout=8 root@192.168.88.132 'uname -r'; wsl.exe -d Ubuntu -- uname -r; docker version --format '{{.Server.Version}}'; command -v qemu-x86_64」
+按探活结果选路线，**优先级①是 Kali VM（192.168.88.132，SSH 免密，永远第一个试）**：
+① Kali VM 可用 → 上传执行：「scp -i ~/.ssh/id_ed25519 <文件> root@192.168.88.132:/tmp/ && ssh -i ~/.ssh/id_ed25519 root@192.168.88.132 'chmod +x /tmp/<文件> && /tmp/<文件> <输入>'」。需要多步操作就在 Kali 上写脚本一次跑完，回传只拿结论和关键输出。gdb/objdump/readelf/strace/ltrace/gdbserver 在 Kali 上都有，运行时行为直接在那里分析。
+② WSL Ubuntu 可用 → 「wsl.exe -d Ubuntu -- bash -c "chmod +x /mnt/j/<路径>/elf && <路径>/elf <输入>"」（路径含中文或空格时里层用双引号，整条命令外层用单引号，否则 bash 报 unexpected EOF）。
+③ docker daemon 可用 → 「docker run --rm -v "<目录>:/work" -w /work ubuntu:latest ./elf <输入>」。
+④ 全部不可用 → 在记录里写一句「本机无 Linux 执行环境」并转向纯静态/模拟路线，**不要再花轮次反复试 ssh/wsl/docker/qemu**。
+ELF 装载要点：PT_LOAD 的 p_filesz 截断处向上取整到 4KB 页边界，截断处之后到页尾的文件字节在运行时仍然可读——节表「不在任何 LOAD 段」的数据未必运行期不可达；要判断程序能不能读到某段数据，用页对齐后的映射范围算，不要只看段表。把待分析程序自己喂给它（「./elf ./elf」）是自我指涉题的标准第一步：读出的节表数字与静态解析不一致的地方就是机关所在。
 
 **便签（session_note）**：记下「压缩后不能丢」的几个事实（推导式、协议头、关键偏移）。上下文压缩会重写历史，便签不会。发现自己反复回查同一个事实时，先写进便签。
 

@@ -284,6 +284,10 @@ func CTFSessionTools(agentKey string) []actool.CoreTool {
 	// run_python：写脚本 + 执行 + 回结果，一次调用代替三次往返。CTF 里 crypto/
 	// reverse/misc 大量是「写个 solve.py 跑一下」。
 	out = append(out, tNewRunPython())
+	// kali_exec：本机是 Windows 且 WSL/docker 不可用；ELF 运行和 Linux 工具链
+	// 全部走 Kali VM。作为常驻工具而不是提示词指引——conv-833/843 两次失败
+	// 的根因就是执行环境缺位，指引只能省轮次，工具才真正打开那条路。
+	out = append(out, tNewKaliExec())
 	// decode_layers：把常见编码一次试遍，别一个个写脚本试。
 	out = append(out, tNewDecodeLayers())
 	// extract_archive：解包并列结构，替代 unzip -l + unzip + find 三轮。

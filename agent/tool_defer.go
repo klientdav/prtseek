@@ -54,6 +54,11 @@ var eagerTools = map[string]bool{
 	// reported it as "not in the direct tool list", found OCR/ls/strings first, and
 	// never went back for it. Modality is a decision point, not a long tail.
 	"analyze_media": true,
+	// kali_exec opens the only Linux execution environment this install has. The
+	// two elfstudy failures happened because the model never believed Linux was
+	// reachable; a deferred tool reads as "probably not for me". It stays eager
+	// and its schema stays in every CTF request.
+	"kali_exec": true,
 	// check_children is called at the exact moment the parent is deciding
 	// whether to keep waiting on a child. Deferring it would cost a
 	// SearchExtraTools round trip precisely when the decision is due, and the
