@@ -30,28 +30,7 @@ func (t flashStreamTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		if err != nil {
 			return nil, err
 		}
-		var body map[string]json.RawMessage
-		if json.Unmarshal(data, &body) == nil {
-			var messages []map[string]json.RawMessage
-			if json.Unmarshal(body["messages"], &messages) == nil {
-				changed := false
-				for _, m := range messages {
-					var value string
-					_ = json.Unmarshal(m["reasoning_content"], &value)
-					var role string
-					_ = json.Unmarshal(m["role"], &role)
-					missingToolReasoning := role == "assistant" && len(m["tool_calls"]) > 0 && (len(m["reasoning_content"]) == 0 || string(m["reasoning_content"]) == "null")
-					if value == "(reasoning elided by context compaction)" || missingToolReasoning {
-						m["reasoning_content"] = json.RawMessage(`""`)
-						changed = true
-					}
-				}
-				if changed {
-					body["messages"], _ = json.Marshal(messages)
-					data, _ = json.Marshal(body)
-				}
-			}
-		}
+		data = reorderToolsBeforeMessages(patchFlashReasoning(data))
 		req = req.Clone(req.Context())
 		req.Body = io.NopCloser(bytes.NewReader(data))
 		req.ContentLength = int64(len(data))

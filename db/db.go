@@ -103,6 +103,9 @@ func Open(path string) (*DB, error) {
 	if err = d.EnsurePersonalSettings(); err != nil {
 		return fail(err)
 	}
+	if err = d.ensureConversationColumns(); err != nil {
+		return fail(err)
+	}
 	if err = d.EnsureLLMRecordsTable(); err != nil {
 		return fail(err)
 	}
@@ -113,6 +116,43 @@ func Open(path string) (*DB, error) {
 		return fail(err)
 	}
 	return d, nil
+}
+
+// ensureConversationColumns adds columns that were introduced after a database
+// was first created. schema.sql runs on every startup but CREATE TABLE IF NOT
+// EXISTS is a no-op on an existing table, so new columns need an explicit
+// ALTER — otherwise an upgraded install keeps the old shape and every query
+// selecting the new column fails.
+func (d *DB) ensureConversationColumns() error {
+	added := map[string]string{
+		"archived_at": "DATETIME",
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	for column, typ := range added {
+		var count int
+		if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('conversations') WHERE name=$1`, column).Scan(&count); err != nil {
+			return err
+		}
+		if count > 0 {
+			continue
+		}
+		if _, err := tx.Exec(`ALTER TABLE conversations ADD COLUMN ` + column + ` ` + typ); err != nil {
+			return err
+		}
+	}
+	// The archive index lives here rather than in schema.sql: schema.sql runs
+	// before this migration, and on an existing database the CREATE TABLE is a
+	// no-op while the CREATE INDEX is not — so a schema-level index on a column
+	// that does not exist yet fails the whole startup.
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_conversations_archived
+ON conversations(archived_at DESC) WHERE archived_at IS NOT NULL`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // builtinAgent describes one of the fixed agents and its prompt-variable catalog.

@@ -11,8 +11,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api } from "@/lib/api";
-import type { LLMProfile } from "@/lib/types";
+import type { LLMProfile, ModelHealth } from "@/lib/types";
 
 export function ModelEditor({
   profile,
@@ -35,23 +36,13 @@ export function ModelEditor({
   const [busy, setBusy] = React.useState("");
   const [error, setError] = React.useState("");
   const [tested, setTested] = React.useState("");
-  const [advanced, setAdvanced] = React.useState({
-    proxy: profile?.proxy ?? "",
-    session_header_key: profile?.session_header_key ?? "",
-    reasoning_effort: profile?.reasoning_effort ?? "",
-    thinking_type: profile?.thinking_type ?? "",
-    streaming: profile?.streaming ?? true,
-    context_window_k: profile?.context_window_k ?? 0,
-    max_tokens: profile?.max_tokens ?? 0,
-    max_tokens_field: profile?.max_tokens_field ?? "",
-  });
   const id = profile ? Number(profile.id) : undefined;
 
   async function loadModels() {
     setBusy("models");
     setError("");
     try {
-      const result = await api.fetchLLMModels(format, baseUrl.trim(), key, advanced.proxy, id);
+      const result = await api.fetchLLMModels(format, baseUrl.trim(), key, "", id);
       if (!result.ok || !result.models?.length)
         throw new Error(result.error || "接口没有返回模型列表，请手动填写模型 ID。");
       const complete = [...new Set(result.models)].sort((a, b) => a.localeCompare(b));
@@ -72,10 +63,9 @@ export function ModelEditor({
     }
     setBusy("save");
     try {
-      const result = await api.testLLM(format, model.trim(), baseUrl.trim(), key, advanced.proxy, advanced.thinking_type, advanced.reasoning_effort, id, advanced.streaming, advanced.session_header_key, true, { max_tokens: advanced.max_tokens, max_tokens_field: advanced.max_tokens_field });
+      const result = await api.testLLM(format, model.trim(), baseUrl.trim(), key, "", "", "", id, true, "");
       if (!result.ok) throw new Error(result.error || "模型未返回有效回复");
-      if (!result.tools_verified) throw new Error("工具调用能力尚未通过验证。");
-      setTested(`连接与工具往返已验证 · ${result.latency_ms ?? "—"} ms`);
+      setTested(`连接成功 · ${result.latency_ms ?? "—"} ms${result.reply ? ` · ${result.reply}` : ""}`);
       const saved = await api.saveLLMProfile({
         ...(profile ? { ...profile, id } : {}),
         name: name.trim() || model.trim(),
@@ -83,8 +73,13 @@ export function ModelEditor({
         base_url: baseUrl.trim(),
         api_key: key,
         model: model.trim(),
-        ...advanced,
-        pool_exclude: profile?.pool_exclude ?? true,
+        // Personal mode deliberately does not retain invisible request modifiers.
+        proxy: "",
+        session_header_key: "",
+        reasoning_effort: "",
+        thinking_type: "",
+        streaming: true,
+        pool_exclude: true,
       });
       if (makeDefault || initial) await api.activateLLMProfile(String(saved.id));
       toast.success("模型配置已验证并保存");
@@ -230,23 +225,11 @@ export function ModelEditor({
           设为默认模型
         </label>
       )}
-      <details className="rounded-md border p-3">
-        <summary className="cursor-pointer text-sm">高级连接与模型参数</summary>
-        <div className="mt-3 space-y-3">
-          <p className="text-xs text-muted-foreground">未修改的参数会保留。保存前验证真实工具调用和结果回传。</p>
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={advanced.streaming} disabled={!!busy} onChange={(e) => setAdvanced({ ...advanced, streaming: e.target.checked })} />使用流式响应</label>
-          <div className="space-y-1"><Label htmlFor="model-proxy">连接代理</Label><Input id="model-proxy" value={advanced.proxy} disabled={!!busy} placeholder="http://127.0.0.1:7890" onChange={(e) => setAdvanced({ ...advanced, proxy: e.target.value })} /></div>
-          <div className="space-y-1"><Label htmlFor="model-session-header">自定义会话头名称</Label><Input id="model-session-header" value={advanced.session_header_key} disabled={!!busy} onChange={(e) => setAdvanced({ ...advanced, session_header_key: e.target.value })} /></div>
-          <div className="space-y-1"><Label htmlFor="model-effort">默认思考强度</Label><Input id="model-effort" value={advanced.reasoning_effort} disabled={!!busy} placeholder="留空使用接口默认值" onChange={(e) => setAdvanced({ ...advanced, reasoning_effort: e.target.value })} /></div>
-          <div className="space-y-1"><Label htmlFor="model-thinking">思考模式</Label><NativeSelect id="model-thinking" value={advanced.thinking_type} disabled={!!busy} onChange={(e) => setAdvanced({ ...advanced, thinking_type: e.target.value })}><option value="">接口默认</option><option value="enabled">开启</option><option value="disabled">关闭</option></NativeSelect></div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1"><Label htmlFor="model-context">上下文容量（K Token）</Label><Input id="model-context" type="number" min={0} value={advanced.context_window_k} disabled={!!busy} onChange={(e) => setAdvanced({ ...advanced, context_window_k: Math.max(0, Number(e.target.value)) })} /></div>
-            <div className="space-y-1"><Label htmlFor="model-output">输出上限（Token）</Label><Input id="model-output" type="number" min={0} value={advanced.max_tokens} disabled={!!busy} onChange={(e) => setAdvanced({ ...advanced, max_tokens: Math.max(0, Number(e.target.value)) })} /></div>
-          </div>
-          <p className="text-xs text-muted-foreground">容量 0 使用应用默认值；输出上限 0 使用接口默认值。</p>
-          <div className="space-y-1"><Label htmlFor="model-output-field">输出上限字段</Label><NativeSelect id="model-output-field" value={advanced.max_tokens_field} disabled={!!busy} onChange={(e) => setAdvanced({ ...advanced, max_tokens_field: e.target.value })}><option value="">max_tokens（默认）</option><option value="max_completion_tokens">max_completion_tokens</option></NativeSelect></div>
-        </div>
-      </details>
+      {profile && (profile.proxy || profile.session_header_key) && (
+        <p className="text-sm text-amber-600">
+          此旧配置含额外连接参数。保存为基本配置会移除这些参数，请以本次连接测试结果为准。
+        </p>
+      )}
       {error && (
         <p role="alert" className="rounded-md bg-destructive/10 p-3 text-sm text-destructive whitespace-pre-wrap">
           {error}
@@ -306,7 +289,9 @@ export function ModelSettings() {
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">模型设置</h1>
-          <p className="mt-1 text-sm text-muted-foreground">保存连接信息，在每段对话下方选择模型和思考强度。</p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            保存连接信息，在每段对话下方选择模型和思考强度。另可在下方为「看图」和「卡住时判断」分别指定专用模型。
+          </p>
         </div>
         <Button onClick={() => setEditor("new")}>
           <Plus className="size-4" />
@@ -380,6 +365,189 @@ export function ModelSettings() {
           )}
         </DialogContent>
       </Dialog>
+      <VisionModelCard profiles={profiles} />
+      <AdvisorModelCard profiles={profiles} />
     </section>
+  );
+}
+
+// VisionModelCard picks which LLM profile analyze_media uses to read images and
+// video frames. Kept separate from the main model because most text models
+// reject image input; the operator points this at a multimodal profile.
+function VisionModelCard({ profiles }: { profiles: LLMProfile[] }) {
+  const [visionId, setVisionId] = React.useState<string>("0");
+  const [healthKey, setHealthKey] = React.useState(0);
+  const [saving, setSaving] = React.useState(false);
+  React.useEffect(() => {
+    api
+      .settings()
+      .then((s) => setVisionId(s.vision_profile_id ? String(s.vision_profile_id) : "0"))
+      .catch(() => undefined);
+  }, []);
+  async function save(value: string) {
+    setSaving(true);
+    try {
+      await api.setSettings({ vision_profile_id: Number(value) });
+      setVisionId(value);
+      setHealthKey((k) => k + 1); // 换了模型 → 重新探测，别显示上一个模型的结论
+      toast.success(value === "0" ? "已关闭视觉模型" : "视觉模型已更新");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="space-y-3 rounded-xl border p-4">
+      <div>
+        <h2 className="font-medium">视觉模型（图片 / 视频分析）</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          选中后 agent 的 <code className="rounded bg-muted px-1">analyze_media</code>{" "}
+          工具会把图片、视频帧交给该模型读内容（二维码、截图文字、UI 识别等）。需要选一个支持图片输入的配置（如 GPT-4o /
+          Claude / Gemini 系）。视频分析需要本机安装 ffmpeg。
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Select value={visionId} onValueChange={save} disabled={saving || profiles.length === 0}>
+          <SelectTrigger className="min-w-[240px] flex-1">
+            <SelectValue placeholder="未配置（关闭）" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="0">未配置（关闭）</SelectItem>
+            {profiles.map((p) => (
+              <SelectItem key={p.id} value={String(p.id)}>
+                {p.name} · {p.model}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {saving && <span className="text-sm text-muted-foreground">保存中…</span>}
+      </div>
+      {visionId !== "0" && <ModelHealthRow key={`vision-${visionId}-${healthKey}`} kind="vision" />}
+      {profiles.length === 0 && (
+        <p className="text-sm text-muted-foreground">先添加一个模型配置，才能为视觉模型选择后端。</p>
+      )}
+    </div>
+  );
+}
+
+// AdvisorModelCard picks the JUDGEMENT model.
+//
+// It is worth its own card rather than another row next to the vision picker
+// because it is the one setting that must NOT default to the active profile: the
+// whole value of a consult is that a different, stronger model reads the stuck
+// run's dossier. Pointing it at the same model the run already uses buys nothing.
+function AdvisorModelCard({ profiles }: { profiles: LLMProfile[] }) {
+  const [advisorId, setAdvisorId] = React.useState<string>("0");
+  const [healthKey, setHealthKey] = React.useState(0);
+  const [saving, setSaving] = React.useState(false);
+  React.useEffect(() => {
+    api
+      .settings()
+      .then((s) => setAdvisorId(s.advisor_profile_id ? String(s.advisor_profile_id) : "0"))
+      .catch(() => undefined);
+  }, []);
+  async function save(value: string) {
+    setSaving(true);
+    try {
+      await api.setSettings({ advisor_profile_id: Number(value) });
+      setAdvisorId(value);
+      setHealthKey((k) => k + 1);
+      toast.success(value === "0" ? "已关闭判断模型" : "判断模型已更新");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="space-y-3 rounded-xl border p-4">
+      <div>
+        <h2 className="font-medium">判断模型（卡住时的策略顾问）</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          当一次运行被机械判定为「原地打转」——连续多次动作没有新增证据，或同一条命令被重复执行——引擎会把
+          「已经试过什么、确认了哪些事实、哪条路已经证伪」整理成一份简报交给这个模型，让它给出下一步策略，再把策略注入回该运行。
+        </p>
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+          <li>
+            <strong>应该选一个比日常模型更强的</strong>（同款模型会给出同款思路，这正是卡住的原因）。
+          </li>
+          <li>它没有工具权限，只做一次判断，不执行任何操作；每次运行最多问它两次。</li>
+          <li>不配置也没关系：卡住时仍会给通用换路径建议，只是没有针对性。</li>
+        </ul>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Select value={advisorId} onValueChange={save} disabled={saving || profiles.length === 0}>
+          <SelectTrigger className="min-w-[240px] flex-1">
+            <SelectValue placeholder="未配置（用通用建议）" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="0">未配置（用通用建议）</SelectItem>
+            {profiles.map((p) => (
+              <SelectItem key={p.id} value={String(p.id)}>
+                {p.name} · {p.model}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {saving && <span className="text-sm text-muted-foreground">保存中…</span>}
+      </div>
+      {advisorId !== "0" && <ModelHealthRow key={`advisor-${advisorId}-${healthKey}`} kind="advisor" />}
+      {profiles.length === 0 && (
+        <p className="text-sm text-muted-foreground">先添加一个模型配置，才能为判断模型选择后端。</p>
+      )}
+    </div>
+  );
+}
+
+// ModelHealthRow runs a REAL call against the selected profile and reports the
+// outcome. It exists because of a measured failure: a campaign ran for hours with
+// the vision and judgement models both pointing at a profile whose upstream
+// returned "No available channel for model gpt-6-luna" on every call. Nothing in
+// the UI showed it — the settings looked configured, the runs completed, the tools
+// existed. The only signal was a quiet fallback to OCR-blocks and generic advice.
+function ModelHealthRow({ kind }: { kind: "vision" | "advisor" }) {
+  const [state, setState] = React.useState<ModelHealth | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  // No effect on mount: every probe is a real billable model call, so opening the
+  // settings page must not spend money. Only the button triggers a check.
+  async function check() {
+    setBusy(true);
+    setState(null);
+    try {
+      const res = await api.modelHealth([kind]);
+      setState(res[kind] ?? null);
+    } catch (e) {
+      setState({
+        ok: false,
+        profile_id: 0,
+        error: (e as Error).message,
+        checked_at: new Date().toISOString(),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+  // Flattened deliberately: nested ternaries here were unreadable and lint-flagged.
+  let tone = "text-muted-foreground";
+  if (state?.ok) tone = "text-emerald-600";
+  else if (state && !state.not_set_hint) tone = "text-destructive";
+  let status = "尚未检查";
+  if (busy) status = "正在真实调用该模型…";
+  else if (state?.ok) status = `可用 · ${state.model ?? ""} · ${state.latency_ms ?? "—"} ms`;
+  else if (state?.not_set_hint) status = state.not_set_hint;
+  else if (state) status = `不可用：${state.error ?? "未知错误"}`;
+  return (
+    <div className="space-y-1.5 rounded-lg bg-muted/40 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="outline" onClick={check} disabled={busy}>
+          {busy ? "检查中…" : "检查连通性"}
+        </Button>
+        <span className={`text-sm ${tone}`}>{status}</span>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        这是一次真实调用（视觉模型会收到一张 1×1 图片）。配置存在、Key 有效，但上游模型路由坏掉时，只有这样才能发现。
+      </p>
+    </div>
   );
 }

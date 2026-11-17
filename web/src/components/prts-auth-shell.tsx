@@ -6,18 +6,18 @@ export function PrtsAuthShell({ children, mode = "ACCESS" }: { children: ReactNo
   return (
     <main className="prts-auth-stage">
       <div className="prts-auth-coordinates" aria-hidden="true">
-        PRTSEEK / LOCAL OPERATIONS SYSTEM
+        WITCH CHEF / LOCAL OPERATIONS SYSTEM
       </div>
       <div className="prts-auth">
-        <aside className="prts-auth-identity" aria-label="prtseek">
+        <aside className="prts-auth-identity" aria-label="Witch Chef">
           <div className="prts-auth-top">
             <PrtsBrand />
             <span className="prts-micro">PERSONAL TERMINAL</span>
           </div>
           <div className="prts-auth-symbol">
             <PrtsMark />
-            <span>prtseek</span>
-            <i>ANALYSIS OS</i>
+            <span>Witch Chef</span>
+            <i>WITCHERY OS</i>
           </div>
           <div className="prts-auth-caption">
             <span>观察。推演。验证。</span>
@@ -37,7 +37,7 @@ export function PrtsAuthShell({ children, mode = "ACCESS" }: { children: ReactNo
             {children}
           </div>
           <footer className="prts-auth-foot">
-            <span>prtseek</span>
+            <span>Witch Chef</span>
             <span>PERSONAL RESEARCH TERMINAL</span>
           </footer>
         </section>

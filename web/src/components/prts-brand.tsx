@@ -16,8 +16,8 @@ export function PrtsBrand({ className, compact = false }: { className?: string; 
       <PrtsMark />
       {!compact && (
         <span className="prts-brand-copy">
-          <strong>prtseek</strong>
-          <span>TACTICAL // CTF CONTROL</span>
+          <strong>Witch Chef</strong>
+          <span>WITCHERY // CTF STUDIO</span>
         </span>
       )}
     </span>

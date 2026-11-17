@@ -1,5 +1,18 @@
+/* 对话工作台 —— 少女漫画风。
+ *
+ * 与 src/styles/prtsseek.css 共用同一套语言：樱花粉主调、珍珠白纸底、
+ * 网点纹理、蕾丝扇边、缎带标题、金色星光。
+ *
+ * 这里的规则分两类：
+ *   1) 纯排版（尺寸、间距、溢出）—— 仍然沿用原来的工程判断，不动；
+ *   2) 视觉（颜色、圆角、字体、装饰）—— 全部换成新语言。
+ * 改版时只动第二类，第一类里每一条注释都是踩过的坑。
+ */
+
+/* 等宽字体在这套风格里只剩一个用途：真正需要对齐的数字与代码。
+ * 标签、标题、段落一律走 Quicksand / Nunito——少女漫画里没有等宽字。 */
 .workspace {
-  --chat-signal: var(--prts-signal, #18d1ff);
+  --chat-signal: var(--prts-signal, #f8a9d7);
   display: flex;
   height: calc(100dvh - var(--dashboard-header-height, 56px));
   min-height: 0;
@@ -17,32 +30,485 @@
   grid-template-columns: 15.5rem minmax(0, 1fr);
 }
 
+/* ---------- 左栏：会话管理（文件树） ---------- */
+
+/* 整条左栏是一棵树：每行只有 展开箭头 / 图标 / 名字 / （hover 才出现的）操作。
+ * 之前每个会话是"标题块 + 下面一排三个按钮"，十二个会话就把列表顶出屏幕了。 */
+
+.conversation-sidebar {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  border-right: 1px solid var(--lace-edge);
+  background: var(--sidebar);
+}
+
+:global(.tree-head) {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 14px 12px;
+  border-bottom: 1px solid var(--lace-edge);
+}
+
+:global(.tree-head-title) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+:global(.tree-head-title) h2 {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+}
+
+:global(.tree-head-actions) {
+  display: flex;
+  gap: 8px;
+}
+
+:global(.tree-body) {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 6px 16px;
+}
+
+:global(.tree-group) + :global(.tree-group) {
+  margin-top: 2px;
+}
+
+:global(.tree-children) {
+  position: relative;
+  padding-left: 8px;
+}
+
+/* 子层级的引导线：从父节点箭头下方垂下来，让层级关系不用靠缩进猜 */
+:global(.tree-children)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 6px;
+  left: 16px;
+  width: 1px;
+  background: color-mix(in srgb, var(--sakura) 34%, transparent);
+  pointer-events: none;
+}
+
+:global(.tree-row) {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 30px;
+  border-radius: var(--radius-btn);
+  padding-right: 8px;
+  transition: background-color 160ms ease-out;
+}
+
+:global(.tree-row):hover {
+  background: color-mix(in srgb, var(--sakura) 20%, transparent);
+}
+
+:global(.tree-row)[data-active="true"] {
+  background: color-mix(in srgb, var(--sakura) 42%, transparent);
+}
+
+:global(.tree-row)[data-active="true"] :global(.tree-name) {
+  color: #7a3f57;
+  font-weight: 700;
+}
+
+:global(.tree-twist) {
+  display: inline-flex;
+  width: 18px;
+  height: 24px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+  transition: color 160ms;
+}
+
+:global(.tree-twist) svg {
+  width: 13px;
+  height: 13px;
+  transition: transform 160ms ease;
+}
+
+:global(.tree-twist):hover {
+  color: var(--accent-foreground);
+}
+
+:global(.tree-label) {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px 4px 0;
+  text-align: left;
+  font-size: 13.5px;
+  color: var(--foreground);
+}
+
+:global(.tree-name) {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+:global(.tree-icon) {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+}
+
+/* 文件夹用樱花粉，会话用藕荷紫，线索区用金色 —— 三类一眼可分 */
+:global(.tree-icon)[data-kind="folder"],
+:global(.tree-icon)[data-kind="open"] {
+  color: var(--peach-rose);
+}
+
+:global(.tree-icon)[data-kind="session"] {
+  color: var(--lavender);
+}
+
+:global(.tree-icon)[data-kind="child"] {
+  color: color-mix(in srgb, var(--lavender) 60%, var(--muted-foreground));
+}
+
+:global(.tree-icon)[data-kind="clue"] {
+  color: #d9a441;
+}
+
+:global(.tree-pin) {
+  width: 11px;
+  height: 11px;
+  margin-right: 4px;
+  color: #e0a32e;
+  fill: currentColor;
+}
+
+:global(.tree-count),
+:global(.tree-badge) {
+  flex: 0 0 auto;
+  border-radius: var(--radius-btn);
+  background: color-mix(in srgb, var(--sakura) 26%, transparent);
+  padding: 1px 8px;
+  color: var(--accent-foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+:global(.tree-badge) {
+  background: color-mix(in srgb, var(--lavender) 34%, transparent);
+}
+
+:global(.tree-live) {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--chat-signal);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-signal) 26%, transparent);
+}
+
+/* 每行的勾选框：平时淡，勾上或悬停时显眼 */
+:global(.tree-pick) {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  margin: 0 0 0 6px;
+  accent-color: var(--iris);
+  opacity: 0.35;
+  cursor: pointer;
+  transition: opacity 160ms ease-out;
+}
+
+:global(.tree-row:hover) :global(.tree-pick),
+:global(.tree-pick):checked,
+:global(.tree-pick):focus-visible {
+  opacity: 1;
+}
+
+/* 未归类是合成行，没有可删除的任务实体，用它占住勾选框的位置，
+ * 否则这一行的图标会比别的行左移一格。 */
+:global(.tree-pick-spacer) {
+  width: 13px;
+  flex: 0 0 auto;
+  margin: 0 0 0 6px;
+}
+
+:global(.tree-row)[data-picked="true"] {
+  background: color-mix(in srgb, var(--iris) 16%, transparent);
+}
+
+/* 已归档的行：降饱和 + 斜体提示，一眼看出它不在工作列表里 */
+:global(.tree-row)[data-archived="true"] :global(.tree-name) {
+  opacity: 0.55;
+  font-style: italic;
+}
+
+/* 批量操作条 */
+:global(.tree-batch) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+:global(.tree-pickall) {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+:global(.tree-pickall) input {
+  width: 13px;
+  height: 13px;
+  accent-color: var(--iris);
+  cursor: pointer;
+}
+
+:global(.tree-batch) [data-slot="button"] {
+  min-height: 26px;
+  padding-inline: 10px;
+  font-size: 12px;
+}
+
+:global(.tree-archived-toggle) {
+  align-self: flex-start;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+:global(.tree-archived-toggle):hover {
+  color: var(--accent-foreground);
+}
+
+/* 分类占比条：夹在名字和数字之间，宽一点才看得出分布。
+ *
+ * 侧栏只有 240-280px，一行要塞下 色块+名字+条+数字+百分比，条必须能吃
+ * 剩余空间并允许收缩（flex: 0 1 auto + min-width:0），否则名字的 flex:1
+ * 会把整行撑得比容器宽，右侧的数字和百分比直接被裁掉——实测行宽 439px
+ * 对上了 393px 的容器。 */
+.contextCatBar {
+  position: relative;
+  display: block;
+  min-width: 0;
+  height: 6px;
+  flex: 0 1 40px;
+  overflow: hidden;
+  border-radius: var(--radius-btn);
+  background: color-mix(in srgb, var(--rose) 45%, transparent);
+}
+
+.contextCatBarFill {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: var(--radius-btn);
+  background: var(--chat-signal);
+  transition: width 240ms ease-out;
+}
+
+.contextCatBarFill[data-tone="tool"] { background: #f2a98a; }
+.contextCatBarFill[data-tone="assistant"] { background: var(--lavender); }
+.contextCatBarFill[data-tone="user"] { background: #9db8f0; }
+.contextCatBarFill[data-tone="tools"] { background: #c9a9f0; }
+.contextCatBarFill[data-tone="system"] { background: #b7a8b0; }
+.contextCatBarFill[data-tone="skills"] { background: #8fd6c8; }
+.contextCatBarFill[data-tone="memory"] { background: var(--starlight); }
+.contextCatBarFill[data-tone="free"] { background: color-mix(in srgb, var(--rose) 70%, transparent); }
+
+/* 操作条：不占位，hover / 键盘聚焦时才浮出来 */
+:global(.tree-actions) {
+  position: absolute;
+  top: 0;
+  right: 6px;
+  bottom: 0;
+  display: none;
+  align-items: center;
+  gap: 1px;
+  border-radius: var(--radius-btn);
+  padding-left: 10px;
+  /* 菜单是这个 span 的子元素。它向上撑到行下沿之外，鼠标从按钮滑到菜单
+   * 时不能因为离开 span 而让 span 隐藏——否则菜单跟着一起消失，用户点不到
+   * 任何一项（实测反馈就是"一移开那三个点就关闭了"）。用 :has 兜住。 */
+  pointer-events: auto;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--sakura) 34%, var(--sidebar)) 24%
+  );
+}
+
+:global(.tree-row):hover :global(.tree-actions),
+:global(.tree-row):focus-within :global(.tree-actions),
+:global(.tree-row):has(:global(.tree-menu)) :global(.tree-actions) {
+  display: flex;
+}
+
+:global(.tree-actions) [data-slot="button"] {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+}
+
+/* 归类菜单：挂在行下方的小浮层，一次点开就把所有任务列出来。
+ *
+ * 这里原本是一个原生 <select>。放在 hover 才出现的操作条里，它会被压成
+ * 两行高的小盒子挤在图标中间，既丑又难点；而原生下拉的选项列表样式也不受
+ * 控制，和整套视觉脱节。 */
+:global(.tree-menu) {
+  position: absolute;
+  /* 锚在「行」的底部而不是 .tree-actions 的底部：actions 是 absolute 且
+     top:0/bottom:0，高度等于整行，用 100% 会把菜单顶到行的中间去压住标题。 */
+  top: calc(100% + 3px);
+  right: 0;
+  z-index: 30;
+  display: flex;
+  width: 176px;
+  /* 300px 是 JS 用来决定上翻/下翻的值（MENU_MAX_H），两边要一致。
+   * 视口更矮时再压一层，保证菜单永远完整可见。 */
+  max-height: min(300px, calc(100dvh - 24px));
+  flex-direction: column;
+  overflow-y: auto;
+  border: 1px solid var(--lace-edge);
+  border-radius: var(--radius);
+  background: var(--paper);
+  box-shadow: var(--shadow-lg);
+  padding: 6px;
+}
+
+:global(.tree-menu-item) {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  border-radius: calc(var(--radius) - 8px);
+  padding: 7px 10px;
+  color: var(--foreground);
+  font-size: 13px;
+  text-align: left;
+  transition: background-color 140ms ease-out;
+}
+
+:global(.tree-menu-item) svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: var(--peach-rose);
+}
+
+/* 靠底部的行向上展开：菜单底边贴住按钮上方，避免冲出视口被裁掉。 */
+:global(.tree-menu)[data-up="true"] {
+  top: auto;
+  bottom: calc(100% + 3px);
+}
+
+:global(.tree-menu-head) {
+  padding: 4px 10px 6px;
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+:global(.tree-menu-sep) {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--lace-edge);
+}
+
+:global(.tree-menu-item)[data-danger="true"] {
+  color: var(--destructive);
+}
+
+:global(.tree-menu-item)[data-danger="true"] svg {
+  color: var(--destructive);
+}
+
+:global(.tree-menu-item):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+:global(.tree-menu-item):hover {
+  background: var(--iris-veil);
+  color: var(--accent-foreground);
+}
+
+/* 当前归属的那个任务打勾显示，不用点进去才知道它在哪 */
+:global(.tree-menu-item)[data-current="true"] {
+  background: color-mix(in srgb, var(--iris) 14%, transparent);
+  font-weight: 700;
+  color: var(--accent-foreground);
+}
+
+:global(.tree-empty) {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px 7px 26px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+:global(.tree-empty):hover {
+  color: var(--accent-foreground);
+}
+
+/* ---------- 旧卡片式条目的兼容样式（仍在别处使用） ---------- */
+
 .rail {
   display: flex;
   min-height: 0;
   min-width: 0;
   flex-direction: column;
   overflow: hidden;
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--lace-edge);
   background: var(--sidebar);
-  color: var(--sidebar-foreground);
 }
 
 .railHeader {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  border-bottom: 1px solid var(--border);
-  padding: 18px 14px 10px;
+  border-bottom: 1px solid var(--lace-edge);
+  padding: 20px 16px 12px;
 }
 
 .eyebrow {
   color: var(--muted-foreground);
-  font-family: var(--font-mono, monospace);
-  font-size: 14px;
-  font-weight: 500;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
   letter-spacing: 0.16em;
   line-height: 1.4;
+  text-transform: uppercase;
 }
 
 .railTitle {
@@ -50,50 +516,72 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  font-size: 18px;
-  font-weight: 650;
-  letter-spacing: -0.04em;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--ink);
 }
 
+/* 新建会话：桃粉药丸 + 白字 */
 .newConversation {
-  min-height: 36px;
+  min-height: 40px;
   justify-content: space-between;
-  border-radius: 0;
-  background: var(--foreground);
-  color: var(--background);
-  font-size: 14px;
+  border: 0;
+  border-radius: var(--radius-btn);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+  box-shadow: 0 6px 16px rgba(248, 169, 215, 0.42);
 }
 
 .railRows {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  padding: 5px 0 12px;
+  padding: 6px 8px 12px;
 }
+
 .conversation {
-  border-left: 3px solid transparent;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border: 1px solid transparent;
+  border-radius: var(--radius-btn);
+  margin-bottom: 2px;
+  transition:
+    background-color 200ms ease-out,
+    border-color 200ms ease-out;
+}
+.conversation:hover {
+  background: color-mix(in srgb, var(--sakura) 18%, transparent);
 }
 .conversationActive {
-  border-left-color: var(--chat-signal, #18d1ff);
-  background: var(--sidebar-accent);
-  color: var(--sidebar-accent-foreground);
+  border-color: color-mix(in srgb, var(--sakura) 72%, transparent);
+  background: color-mix(in srgb, var(--sakura) 30%, transparent);
 }
 .conversationTitle {
-  font-size: 14px;
-  font-weight: 550;
+  font-family: var(--font-body);
+  font-size: 15px;
+  font-weight: 600;
   line-height: 1.5;
 }
 .conversationMeta {
   margin-top: 5px;
-  font-family: var(--font-mono, monospace);
-  font-size: 14px;
-  letter-spacing: 0.01em;
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
 }
 .groupHeader {
   min-height: 32px;
-  border-bottom: 1px solid var(--border);
-  font-family: var(--font-mono, monospace);
+  border-bottom: 1px solid var(--lace-edge);
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
 }
 .stage {
   display: flex;
@@ -107,28 +595,512 @@
   display: none;
 }
 
+/* ---------- 顶部标题带 ---------- */
+
 .chatHeader {
   display: flex;
-  min-height: 58px;
+  min-height: 62px;
   min-width: 0;
   flex-shrink: 0;
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--lace-edge);
   padding: 12px 24px;
+  background: color-mix(in srgb, var(--paper) 78%, var(--background));
 }
 
+/* Column widths come from react-resizable-panels now (draggable, persisted).
+   Only the box that the panels live in is styled here. */
 .chatSplit {
-  display: grid;
+  display: flex;
   min-height: 0;
   flex: 1;
-  grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
 }
-.chatSplit[data-ops="true"] {
-  grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
+.contextResize {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
+
+/* ---------- 线索板 ---------- */
+
+.clueBoard {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+}
+.clueHead {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--lace-edge);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--sakura) 26%, var(--paper)),
+    color-mix(in srgb, var(--paper) 92%, var(--background)) 58%
+  );
+  padding: 12px 20px;
+}
+.clueTitle {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.clueHint {
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+}
+.clueActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.clueEditor {
+  min-height: 0;
+  flex: 1;
+  width: 100%;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  padding: 20px 22px;
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.85;
+  color: var(--foreground);
+}
+.clueBody {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 22px 40px;
+  font-size: 15px;
+  line-height: 1.85;
+}
+/* Images pasted into the clue page are usually screenshots; cap them so one
+   full-screen capture does not push every other clue off the page. */
+.clueBody img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 12px 0;
+  border: 1px solid var(--lace-edge);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+.clueBody table {
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 12px 0;
+  font-size: 14px;
+}
+.clueBody th,
+.clueBody td {
+  border-bottom: 1px solid var(--line);
+  padding: 7px 10px;
+  text-align: left;
+}
+.clueBody th {
+  background: var(--sakura-veil);
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+.clueBody pre {
+  overflow-x: auto;
+  border: 1px solid var(--lace-edge);
+  border-radius: var(--radius);
+  background: var(--muted);
+  padding: 12px 14px;
+  font-size: 13px;
+}
+.clueBody code {
+  font-family: var(--font-code);
+  font-size: 0.92em;
+}
+.clueEmpty {
+  margin: 26px 22px;
+  padding: 30px 24px;
+  border: 2px dashed var(--lace-edge);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--sakura) 8%, var(--paper));
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+  transition:
+    border-color 200ms,
+    color 200ms,
+    background-color 200ms;
+}
+.clueEmpty:hover {
+  border-color: var(--sakura);
+  background: var(--sakura-veil);
+  color: var(--ink);
+}
+
+/* ---------- 上下文栏 ---------- */
+
+/* Folder toggle for a conversation with sub-sessions. It was a 4px text glyph
+   that read as decoration; a bordered affordance makes "this row opens" legible
+   without hovering. */
+.folderToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    background 0.15s;
+}
+.folderToggle:hover {
+  color: var(--accent-foreground);
+  background: var(--sakura-veil);
+}
+
+.childWrap {
+  position: relative;
+}
+.childWrap::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--sakura) 32%, transparent);
+  pointer-events: none;
+}
+
+/* Header toggle for the context rail. Wide screens: the rail is always visible,
+   so the button only reads as a live occupancy readout. Narrow screens: it is
+   the only way to open the rail, so it must be prominent and always present. */
+.contextToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 10px;
+  padding: 4px 12px;
+  border: 1px solid var(--lace-edge);
+  border-radius: var(--radius-btn);
+  background: var(--paper);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    border-color 0.15s,
+    background-color 0.15s;
+}
+.contextToggle:hover {
+  color: var(--accent-foreground);
+  border-color: var(--sakura);
+  background: var(--sakura-veil);
+}
+.contextToggle[aria-expanded="true"] {
+  color: var(--accent-foreground);
+  border-color: var(--sakura);
+  background: var(--sakura-veil);
+}
+
+.runClock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.runClock[data-tone="warn"] {
+  color: #c98a2e;
+}
+.runClock[data-tone="danger"] {
+  color: var(--destructive);
+}
+/* Paused: the number is a total, so a frozen clock must LOOK frozen — otherwise
+   it reads as a stuck timer rather than "the clock is off". */
+.runClock[data-paused="true"] {
+  opacity: 0.65;
+}
+.runClockPaused {
+  margin-left: 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--lace-edge);
+  border-radius: var(--radius-btn);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.contextRail {
+  min-width: 0;
+  overflow-y: auto;
+  border-left: 1px solid var(--lace-edge);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--sakura) 12%, var(--paper)),
+    color-mix(in srgb, var(--paper) 94%, var(--background)) 240px
+  );
+}
+.contextHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--lace-edge);
+  padding: 14px 16px;
+  background: color-mix(in srgb, var(--paper) 70%, transparent);
+}
+.contextCode {
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.contextBody {
+  display: grid;
+  gap: 16px;
+  padding: 16px;
+  /* Grid items default to min-width:auto, i.e. their min-content width. Every
+     row here holds a flex line with a truncating label, whose min-content is the
+     LONGEST word it contains — so one long Chinese label widened the whole column
+     to 455px inside a 375px rail and pushed the numbers off screen. minmax(0,1fr)
+     lets the column actually shrink and the labels ellipsize instead. */
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.contextBody > * {
+  min-width: 0;
+}
+.contextGauge {
+  display: grid;
+  gap: 8px;
+}
+.contextGaugeHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.contextGaugeValue {
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.contextGaugeLabel {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.contextBar {
+  position: relative;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--radius-btn);
+  background: var(--muted);
+}
+.contextBarFill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-btn);
+  background: linear-gradient(90deg, var(--sakura), var(--peach-rose));
+  transition: width 0.3s ease;
+}
+.contextBarFill[data-danger="true"] {
+  background: linear-gradient(90deg, #f0708d, var(--destructive));
+}
+.contextGaugeMeta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 600;
+}
+.contextGaugeMeta [data-danger="true"] {
+  color: var(--destructive);
+}
+.contextHint {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.contextSection {
+  display: grid;
+  gap: 6px;
+  border-top: 1px solid var(--lace-edge);
+  padding-top: 14px;
+}
+.contextSectionTitle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 3px;
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.contextRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+.contextRowLabel {
+  color: var(--muted-foreground);
+}
+.contextRowValue {
+  font-family: var(--font-display);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contextChild {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 10px;
+  border-radius: var(--radius-btn);
+  text-align: left;
+  font-size: 12px;
+}
+.contextChild:hover {
+  background: color-mix(in srgb, var(--sakura) 22%, transparent);
+}
+.contextChild[data-active="true"] {
+  background: color-mix(in srgb, var(--sakura) 36%, transparent);
+}
+.contextChildDot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+
+.contextGaugeMeta2 {
+  margin-left: auto;
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 600;
+}
+.contextCatRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 12px;
+}
+.contextCatRow[data-muted="true"] {
+  opacity: 0.75;
+}
+/* 分类色块用圆的：这套风格里没有方角 */
+.contextCatSwatch {
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--chat-signal);
+}
+.contextCatSwatch[data-tone="tool"] {
+  background: #f2a98a;
+}
+.contextCatSwatch[data-tone="assistant"] {
+  background: var(--lavender);
+}
+.contextCatSwatch[data-tone="user"] {
+  background: #9db8f0;
+}
+.contextCatSwatch[data-tone="tools"] {
+  background: #c9a9f0;
+}
+.contextCatSwatch[data-tone="system"] {
+  background: #b7a8b0;
+}
+.contextCatSwatch[data-tone="skills"] {
+  background: #8fd6c8;
+}
+.contextCatSwatch[data-tone="memory"] {
+  background: var(--starlight);
+}
+.contextCatSwatch[data-tone="free"] {
+  background: var(--muted);
+}
+.contextCatLabel {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contextCatValue {
+  flex: 0 0 auto;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.contextCatPct {
+  flex: 0 0 32px;
+  width: 32px;
+  color: var(--muted-foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: right;
+}
+.contextWarn {
+  margin-top: 6px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, #f2a98a 60%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, #f2a98a 16%, var(--paper));
+  color: var(--foreground);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.contextChildDot[data-live="true"] {
+  background: var(--chat-signal);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-signal) 28%, transparent);
+}
+
+/* ---------- 主区 ---------- */
+
 .chatMain {
   display: flex;
   min-width: 0;
@@ -138,59 +1110,66 @@
 }
 .missionBar {
   display: flex;
-  min-height: 42px;
+  min-height: 44px;
   flex-shrink: 0;
   align-items: center;
   gap: 10px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--lace-edge);
   background: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--chat-signal) 9%, var(--background)),
-    var(--background) 62%
+    color-mix(in srgb, var(--sakura) 24%, var(--paper)),
+    color-mix(in srgb, var(--paper) 90%, var(--background)) 64%
   );
   padding: 8px 24px;
 }
 .missionEyebrow {
   color: var(--muted-foreground);
-  font-family: var(--font-mono, monospace);
-  font-size: 10px;
-  letter-spacing: 0.13em;
-}
-.missionRole {
-  border-left: 1px solid var(--border);
-  padding-left: 10px;
-  font-family: var(--font-mono, monospace);
+  font-family: var(--font-display);
   font-size: 11px;
   font-weight: 700;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
+}
+.missionRole {
+  border-left: 1px solid var(--lace-edge);
+  padding-left: 10px;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--accent-foreground);
 }
 .missionRun {
   margin-left: auto;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
 }
 .missionRun[data-live="true"] {
-  color: var(--chat-signal);
+  color: var(--accent-foreground);
 }
+
+/* ---------- 子 agent 控制台 ---------- */
+
 .operationsRail {
   min-width: 0;
   overflow-y: auto;
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--lace-edge);
   background: linear-gradient(
     180deg,
-    color-mix(in srgb, var(--chat-signal) 6%, var(--background)),
-    color-mix(in srgb, var(--muted) 35%, var(--background)) 240px
+    color-mix(in srgb, var(--sakura) 14%, var(--paper)),
+    color-mix(in srgb, var(--paper) 90%, var(--background)) 260px
   );
 }
 .operationsRail .delegationConsole {
   min-height: 100%;
   border: 0;
-  border-top: 2px solid var(--chat-signal);
+  border-top: 0;
 }
 
 .delegationConsole {
-  border: 1px solid var(--border);
-  border-top: 2px solid var(--chat-signal);
+  border: 0;
   background: transparent;
 }
 .delegationHeading {
@@ -198,74 +1177,106 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border-bottom: 1px solid var(--border);
-  padding: 16px 16px 14px;
-  background: color-mix(in srgb, var(--background) 72%, transparent);
+  border-bottom: 1px solid var(--lace-edge);
+  padding: 18px 16px 14px;
+  background: color-mix(in srgb, var(--paper) 70%, transparent);
 }
 .delegationHeading > div {
   display: grid;
-  gap: 2px;
+  gap: 3px;
 }
 .delegationHeading strong {
-  font-size: 16px;
+  font-family: var(--font-display);
+  font-size: 19px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.01em;
+  color: var(--ink);
 }
 .delegationCode,
 .delegationCount {
   color: var(--muted-foreground);
-  font-family: var(--font-mono, monospace);
-  font-size: 10px;
-  letter-spacing: 0.13em;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
 }
 .delegationCount {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  border: 1px solid var(--border);
-  padding: 5px 7px;
+  border: 1px solid var(--lace-edge);
+  border-radius: var(--radius-btn);
+  padding: 5px 12px;
+  background: var(--paper);
   white-space: nowrap;
 }
 .delegationCount[data-live="true"] {
-  border-color: color-mix(in srgb, var(--chat-signal) 48%, var(--border));
-  color: var(--chat-signal);
+  border-color: color-mix(in srgb, var(--sakura) 70%, transparent);
+  background: var(--sakura-veil);
+  color: var(--accent-foreground);
 }
 .delegationCountDot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   background: currentColor;
 }
 .delegationGrid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  padding: 12px;
+  gap: 12px;
+  padding: 14px;
 }
+/* 每张子 agent 卡片都是一张蕾丝卡：白底、16px 圆角、粉色描边与柔光 */
 .delegationCard {
+  position: relative;
   min-width: 0;
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--card) 94%, var(--background));
-  box-shadow: 0 4px 16px color-mix(in srgb, var(--foreground) 5%, transparent);
+  overflow: hidden;
+  border: 1px solid var(--lace-edge);
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  transition:
+    box-shadow 200ms,
+    border-color 200ms;
+}
+.delegationCard:hover {
+  box-shadow: var(--shadow-card);
 }
 .delegationCard[open] {
-  border-color: color-mix(in srgb, var(--chat-signal) 36%, var(--border));
+  border-color: color-mix(in srgb, var(--sakura) 70%, transparent);
+  box-shadow: var(--shadow-card);
+}
+/* 卡片左上角的樱花 */
+.delegationCard::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 11px;
+  height: 11px;
+  pointer-events: none;
+  background: var(--flower) center / contain no-repeat;
+  opacity: 0.85;
 }
 .delegationCard summary {
   display: flex;
-  min-height: 39px;
+  min-height: 42px;
   cursor: pointer;
   list-style: none;
   align-items: center;
   gap: 7px;
-  padding: 10px 12px;
-  font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  padding: 10px 14px 10px 24px;
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 600;
 }
 .delegationCard summary::-webkit-details-marker {
   display: none;
 }
 .delegationCard summary:hover {
-  background: color-mix(in srgb, var(--chat-signal) 7%, transparent);
+  background: color-mix(in srgb, var(--sakura) 12%, transparent);
 }
 .delegationAgent {
   overflow: hidden;
@@ -275,22 +1286,25 @@
 }
 .delegationState {
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 600;
 }
 .delegationState[data-live="true"] {
-  color: var(--chat-signal);
+  color: var(--accent-foreground);
 }
 .delegationMark,
 .delegationPulse,
 .delegationEventDot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   flex: 0 0 auto;
+  border-radius: 50%;
   background: var(--muted-foreground);
 }
 .delegationPulse {
   background: var(--chat-signal);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-signal) 20%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--chat-signal) 24%, transparent);
   animation: delegationPulse 1.4s ease-in-out infinite;
 }
 .delegationChevron {
@@ -300,26 +1314,27 @@
   transform: rotate(90deg);
 }
 .delegationBody {
-  border-top: 1px solid var(--border);
-  padding: 12px;
+  border-top: 1px solid var(--lace-edge);
+  padding: 14px;
 }
 .delegationTaskMeta {
   display: flex;
   justify-content: space-between;
   gap: 6px;
-  color: var(--chat-signal);
-  font-family: var(--font-mono, monospace);
-  font-size: 10px;
-  letter-spacing: 0.05em;
+  color: var(--accent-foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
 }
 .delegationTitle {
   display: -webkit-box;
   overflow: hidden;
   margin: 8px 0 12px;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  line-height: 1.55;
+  line-height: 1.6;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
@@ -327,8 +1342,8 @@
   display: grid;
   gap: 0;
   margin: 0;
-  border-left: 1px solid var(--border);
-  padding: 0 0 0 10px;
+  border-left: 2px solid color-mix(in srgb, var(--sakura) 34%, transparent);
+  padding: 0 0 0 12px;
   list-style: none;
 }
 .delegationActivity li {
@@ -336,12 +1351,11 @@
   min-width: 0;
   align-items: flex-start;
   gap: 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-  padding: 7px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  padding: 8px 0;
   color: var(--muted-foreground);
-  font-family: var(--font-mono, monospace);
-  font-size: 10px;
-  line-height: 1.45;
+  font-size: 11px;
+  line-height: 1.55;
 }
 .delegationActivity li[data-error="true"] {
   color: var(--destructive);
@@ -355,23 +1369,24 @@
   border-bottom: 0;
 }
 .delegationEventDot {
-  width: 4px;
-  height: 4px;
-  margin: 5px 1px;
+  width: 5px;
+  height: 5px;
+  margin: 6px 1px;
   background: var(--chat-signal);
 }
 .delegationEmpty {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: 12px;
 }
 .delegationLink {
   display: inline-flex;
-  margin-top: 13px;
-  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  border-top: 1px solid var(--lace-edge);
   padding-top: 10px;
-  color: var(--chat-signal);
-  font-family: var(--font-mono, monospace);
-  font-size: 10px;
+  color: var(--accent-foreground);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
   letter-spacing: 0.04em;
 }
 .delegationLink:hover {
@@ -385,6 +1400,8 @@
   }
 }
 
+/* ---------- 会话标题与遥测 ---------- */
+
 .sessionHeading {
   min-width: 0;
   flex: 1;
@@ -392,10 +1409,12 @@
 .sessionTitle {
   overflow: hidden;
   margin-top: 3px;
-  font-size: 14px;
-  font-weight: 600;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--ink);
 }
 .telemetry {
   display: flex;
@@ -404,42 +1423,59 @@
   flex-wrap: wrap;
   gap: 3px 12px;
   color: var(--muted-foreground);
-  font-family: var(--font-mono, monospace);
-  font-size: 14px;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
 }
 .live {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  border: 1px solid var(--border);
-  padding: 3px 6px;
-  font-family: var(--font-mono, monospace);
-  font-size: 14px;
-  letter-spacing: 0.07em;
+  border: 1px solid var(--lace-edge);
+  border-radius: var(--radius-btn);
+  padding: 3px 12px;
+  background: var(--paper);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-foreground);
 }
 .liveDot {
-  width: 5px;
-  height: 5px;
-  background: var(--chat-signal, #18d1ff);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--chat-signal, #f8a9d7);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-signal) 26%, transparent);
 }
+
+/* ---------- 记录流 ---------- */
+
 .transcript {
   width: 100%;
   max-width: 1100px;
   min-width: 0;
   margin: 0 auto;
-  padding: 24px 32px 32px;
+  padding: 28px 36px 36px;
 }
 .historyLabel {
   padding-bottom: 18px;
   text-align: center;
-  font-size: 14px;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
   color: var(--muted-foreground);
 }
 .executionSection {
   margin-top: 32px;
-  border-top: 1px solid var(--border);
-  padding-top: 18px;
+  border-top: 1px dashed var(--lace-edge);
+  padding-top: 20px;
 }
+
+/* ---------- 空状态首页 ---------- */
 
 .landing {
   display: flex;
@@ -448,83 +1484,127 @@
   align-items: center;
   justify-content: center;
   overflow: auto;
-  padding: 32px 48px;
+  padding: 40px 48px;
 }
 
 .landingInner {
+  position: relative;
   width: 100%;
   max-width: 720px;
 }
+/* 标题旁飘两颗星：右上与左下各一，单屏不超过 6 个 */
+.landingInner::before,
+.landingInner::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  background: var(--star) center / contain no-repeat;
+  filter: drop-shadow(0 0 4px rgba(253, 230, 138, 0.9));
+  animation: prts-twinkle 4s ease-in-out infinite;
+}
+.landingInner::before {
+  top: -18px;
+  right: 6%;
+  width: 20px;
+  height: 20px;
+}
+.landingInner::after {
+  bottom: 8%;
+  left: -8px;
+  width: 12px;
+  height: 12px;
+  animation-delay: 2s;
+}
 .landingMark {
   display: flex;
-  width: 42px;
-  height: 42px;
+  width: 56px;
+  height: 56px;
   align-items: center;
   justify-content: center;
   margin-bottom: 28px;
-  border: 1px solid var(--foreground);
-  background: transparent;
-  color: var(--foreground);
+  border: 1px solid var(--lace-edge);
+  border-radius: 20px;
+  background: linear-gradient(150deg, var(--paper), var(--sakura-veil));
+  color: var(--sakura);
+  box-shadow: var(--shadow-card);
 }
 .landingWordmark {
   margin: 10px 0 0;
+  font-family: var(--font-display);
   font-size: clamp(38px, 4.5vw, 62px);
   font-weight: 700;
-  letter-spacing: -0.065em;
+  letter-spacing: -0.02em;
   line-height: 1;
+  color: var(--ink);
 }
 .landingTitle {
   margin-top: 26px;
-  font-size: 20px;
-  font-weight: 500;
-  letter-spacing: -0.025em;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--ink);
 }
 .landingDescription {
-  max-width: 440px;
-  margin-top: 10px;
+  max-width: 34em;
+  margin-top: 12px;
   color: var(--muted-foreground);
-  font-size: 14px;
-  line-height: 1.9;
+  font-size: 15px;
+  line-height: 1.85;
 }
 .quickStarts {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0;
+  gap: 12px;
   margin-top: 36px;
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
 }
 .quickStart {
   display: flex;
   min-width: 0;
   align-items: center;
   gap: 10px;
-  padding: 17px 12px;
+  padding: 18px 16px;
+  border: 1px solid var(--lace-edge);
+  border-radius: var(--radius);
+  background: var(--paper);
+  box-shadow: var(--shadow-sm);
   text-align: left;
   font-size: 14px;
-  transition: background 140ms;
-}
-.quickStart + .quickStart {
-  border-left: 1px solid var(--border);
+  font-weight: 600;
+  transition:
+    transform 250ms ease-out,
+    box-shadow 250ms ease-out;
 }
 .quickStart:hover {
-  background: var(--muted);
+  transform: translateY(-2px) rotate(-1deg);
+  box-shadow: var(--shadow-card);
 }
 .quickStart:focus-visible {
   outline: 2px solid var(--ring);
-  outline-offset: -2px;
+  outline-offset: 2px;
 }
 .quickStartNumber {
-  color: var(--muted-foreground);
-  font-family: var(--font-mono, monospace);
-  font-size: 14px;
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--sakura);
+  color: #7a3f57;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
 }
+
+/* ---------- 输入区 ---------- */
 
 .composer {
   flex-shrink: 0;
-  border-top: 1px solid var(--border);
-  background: var(--background);
-  padding: 12px 24px 6px;
+  border-top: 1px solid var(--lace-edge);
+  background: color-mix(in srgb, var(--paper) 70%, var(--background));
+  padding: 14px 24px 8px;
 }
 .composerLabel {
   display: flex;
@@ -533,40 +1613,50 @@
   gap: 8px;
   margin-bottom: 8px;
 }
+/* 输入框：大圆角、粉描边、聚焦时樱花光圈 */
 .composerInput {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--card-foreground);
+  border: 1px solid var(--lace-edge);
+  border-radius: 24px;
+  background: var(--paper);
   padding: 8px;
-  box-shadow: 0 5px 20px color-mix(in srgb, var(--foreground) 5%, transparent);
+  box-shadow: 0 6px 20px rgba(255, 183, 197, 0.28);
+  transition:
+    border-color 200ms,
+    box-shadow 200ms;
 }
 .composerInput:focus-within {
-  border-color: var(--chat-signal);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--chat-signal) 38%, transparent);
+  border-color: var(--sakura);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--sakura) 22%, transparent),
+    0 8px 24px rgba(255, 183, 197, 0.38);
 }
 .composerInput[data-dragging="true"] {
-  border-color: var(--chat-signal);
-  background: color-mix(in srgb, var(--chat-signal) 9%, var(--background));
-  box-shadow: inset 0 0 0 1px var(--chat-signal);
+  border-color: var(--sakura);
+  background: color-mix(in srgb, var(--sakura) 10%, var(--paper));
+  box-shadow:
+    inset 0 0 0 2px var(--sakura),
+    0 8px 24px rgba(255, 183, 197, 0.38);
 }
 .interruptHint {
   margin: 8px 4px 0;
   color: var(--muted-foreground);
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 1.6;
 }
 .composerInput textarea {
   min-height: 46px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius);
   box-shadow: none;
   background: transparent;
-  padding: 10px 8px;
-  font-size: 14px;
+  padding: 10px 12px;
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.75;
 }
 .composerInput textarea:focus-visible {
   border: 0;
@@ -574,23 +1664,29 @@
   outline: none;
 }
 .composerInput [data-slot="button"] {
-  min-width: 34px;
-  min-height: 34px;
-  border-radius: 0;
+  min-width: 38px;
+  min-height: 38px;
+  padding-inline: 0;
 }
 .send {
-  background: var(--foreground);
-  color: var(--background);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: 0 6px 16px rgba(248, 169, 215, 0.45);
 }
 .attachment {
   display: flex;
   max-width: 100%;
   align-items: center;
   gap: 6px;
-  border: 1px solid var(--border);
-  padding: 5px 8px;
-  font-size: 14px;
+  border: 1px solid var(--lace-edge);
+  border-radius: var(--radius-btn);
+  background: var(--sakura-veil);
+  padding: 5px 12px;
+  font-size: 13px;
 }
+
+/* ---------- 模型配置条 ---------- */
+
 .profileBar {
   display: flex;
   min-width: 0;
@@ -598,29 +1694,38 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 7px 24px 12px;
+  /* 模型/角色选择在输入框下方，是"输入框的一排脚注"而不是独立区块：
+   * 左右内边距和输入框对齐，上边距小于下边距，视觉上贴住输入框。 */
+  padding: 8px 0 4px;
 }
 .profileBar [data-slot="button"],
 .profileBar [data-slot="select-trigger"] {
-  min-height: 30px;
-  border-radius: 0;
-  font-size: 14px;
+  min-height: 32px;
+  border-radius: var(--radius-btn);
+  font-size: 13px;
 }
 .profileButton {
   display: flex;
-  min-height: 30px;
+  min-height: 32px;
   min-width: 0;
   align-items: center;
   gap: 6px;
-  border: 1px solid var(--border);
-  padding: 0 8px;
-  font-size: 14px;
+  border: 1px solid var(--lace-edge);
+  border-radius: var(--radius-btn);
+  background: var(--paper);
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 600;
+  transition:
+    background-color 200ms,
+    border-color 200ms;
 }
 .profileButton:hover {
-  background: var(--muted);
+  border-color: var(--sakura);
+  background: var(--sakura-veil);
 }
 .profileMenu {
-  border-radius: 0;
+  border-radius: var(--radius);
   padding: 6px;
 }
 .profileOption {
@@ -628,24 +1733,26 @@
   width: 100%;
   flex-direction: column;
   gap: 2px;
-  border-left: 2px solid transparent;
-  padding: 8px;
+  border-radius: calc(var(--radius) - 6px);
+  padding: 8px 12px;
   text-align: left;
 }
 .profileOption:hover {
-  background: var(--muted);
+  background: var(--sakura-veil);
 }
 .profileOptionActive {
-  border-left-color: var(--chat-signal, #18d1ff);
-  background: var(--muted);
+  background: color-mix(in srgb, var(--sakura) 30%, transparent);
+  color: var(--accent-foreground);
 }
+
+/* ---------- 记忆 / 背景 ---------- */
 
 .memory {
   min-width: 0;
   flex-shrink: 0;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--muted) 35%, var(--background));
-  padding: 6px 24px;
+  border-bottom: 1px solid var(--lace-edge);
+  background: color-mix(in srgb, var(--sakura) 8%, var(--paper));
+  padding: 8px 24px;
   font-size: 14px;
 }
 .memoryHeading {
@@ -656,35 +1763,40 @@
 }
 .memoryToggle {
   display: flex;
-  min-height: 28px;
+  min-height: 30px;
   align-items: center;
   gap: 7px;
-  font-weight: 550;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
 }
 .memoryBody {
   max-height: min(40dvh, 360px);
   overflow-y: auto;
   margin-top: 10px;
-  padding: 0 0 12px;
+  padding: 0 0 14px;
   overflow-wrap: anywhere;
 }
 .memoryIntro {
   margin-bottom: 14px;
   color: var(--muted-foreground);
-  font-size: 14px;
-  line-height: 1.8;
+  font-size: 13px;
+  line-height: 1.85;
 }
 .memoryObjective {
   margin-bottom: 12px;
-  border-left: 2px solid var(--chat-signal, #18d1ff);
-  padding-left: 10px;
-  line-height: 1.8;
+  border-left: 3px solid var(--sakura);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--sakura) 14%, transparent);
+  padding: 6px 12px;
+  line-height: 1.85;
 }
 .memoryEntry {
   display: grid;
   grid-template-columns: 90px minmax(0, 1fr);
   gap: 12px;
-  border-top: 1px solid var(--border);
+  border-top: 1px dashed var(--lace-edge);
   padding: 12px 0;
   line-height: 1.8;
 }
@@ -692,26 +1804,30 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 14px;
+  font-size: 12px;
 }
 .memoryEntryId {
   color: var(--muted-foreground);
-  font-family: var(--font-mono, monospace);
-  font-size: 14px;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
 }
 .evidenceRow {
-  border-left: 1px solid var(--border);
-  padding: 8px 10px;
-  font-size: 14px;
-  line-height: 1.7;
+  border-left: 3px solid color-mix(in srgb, var(--sakura) 55%, transparent);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--sakura) 8%, transparent);
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.75;
 }
 
 .background {
   flex-shrink: 0;
-  border-bottom: 1px solid var(--border);
-  border-left: 3px solid var(--chat-signal, #18d1ff);
-  padding: 11px 21px;
-  background: color-mix(in srgb, var(--muted) 45%, var(--background));
+  border-bottom: 1px solid var(--lace-edge);
+  border-left: 4px solid var(--sakura);
+  background: color-mix(in srgb, var(--sakura) 10%, var(--paper));
+  padding: 12px 24px;
 }
 .backgroundHeading {
   display: flex;
@@ -727,59 +1843,68 @@
 }
 .backgroundActions [data-slot="button"] {
   min-height: 30px;
-  border-radius: 0;
-  font-size: 14px;
+  border-radius: var(--radius-btn);
+  font-size: 12px;
 }
 .backgroundGoal {
   margin-top: 7px;
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.7;
 }
 .progress {
   display: flex;
   flex-shrink: 0;
   gap: 9px;
-  border-bottom: 1px solid var(--border);
-  padding: 9px 24px;
-  font-size: 14px;
-  line-height: 1.6;
+  border-bottom: 1px solid var(--lace-edge);
+  background: color-mix(in srgb, var(--sakura) 6%, transparent);
+  padding: 10px 24px;
+  font-size: 13px;
+  line-height: 1.65;
 }
 .progressSignal {
-  width: 5px;
-  height: 5px;
+  width: 8px;
+  height: 8px;
   flex-shrink: 0;
   margin-top: 6px;
-  background: var(--chat-signal, #18d1ff);
+  border-radius: 50%;
+  background: var(--chat-signal, #f8a9d7);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-signal) 26%, transparent);
   animation: signal 1.6s ease-in-out infinite;
 }
 .dialog {
-  border-radius: 0;
+  border-radius: 24px;
 }
 .dialog input,
 .dialog textarea,
 .dialog [data-slot="button"] {
-  border-radius: 0;
+  border-radius: var(--radius-btn);
 }
+
+/* ---------- 待办面板 ---------- */
 
 .todoTrigger {
   display: flex;
-  min-height: 30px;
+  min-height: 32px;
   align-items: center;
   gap: 7px;
-  border: 1px solid var(--border);
-  padding: 5px 9px;
-  font-size: 14px;
-  font-weight: 500;
+  border: 1px solid var(--lace-edge);
+  border-radius: var(--radius-btn);
+  background: var(--paper);
+  padding: 5px 14px;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
 }
 .todoTrigger:hover {
-  background: var(--muted);
+  border-color: var(--sakura);
+  background: var(--sakura-veil);
 }
 .todoPanel {
   max-height: 65dvh;
   width: min(420px, calc(100vw - 24px));
   overflow-y: auto;
-  border-radius: 0;
-  padding: 18px;
+  border-radius: 24px;
+  padding: 20px;
 }
 .todoHeader {
   display: flex;
@@ -787,47 +1912,61 @@
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 14px;
+  font-family: var(--font-display);
+  font-weight: 700;
 }
 .todoProgress {
-  height: 2px;
+  height: 6px;
   margin: 12px 0;
+  overflow: hidden;
+  border-radius: var(--radius-btn);
   background: var(--muted);
 }
 .todoProgressFill {
   height: 100%;
-  background: var(--foreground);
+  border-radius: var(--radius-btn);
+  background: linear-gradient(90deg, var(--sakura), var(--peach-rose));
   transition: width 180ms;
 }
 .todoCurrent {
   margin-bottom: 14px;
-  border-left: 2px solid var(--chat-signal, #18d1ff);
-  padding: 4px 10px;
-  font-size: 14px;
-  line-height: 1.7;
+  border-left: 3px solid var(--sakura);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--sakura) 12%, transparent);
+  padding: 6px 12px;
+  font-size: 13px;
+  line-height: 1.75;
   overflow-wrap: anywhere;
 }
 .todoRow {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  border-top: 1px solid var(--border);
+  border-top: 1px dashed var(--lace-edge);
   padding: 10px 0;
-  font-size: 14px;
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.75;
   overflow-wrap: anywhere;
 }
 .todoIndex {
-  min-width: 18px;
-  padding-top: 1px;
-  color: var(--muted-foreground);
-  font-family: var(--font-mono, monospace);
-  font-size: 14px;
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--sakura-veil);
+  color: var(--accent-foreground);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
 }
 .mobileSheet {
   width: min(88vw, 340px) !important;
   max-width: 340px;
   gap: 0;
-  border-radius: 0;
+  border-radius: 24px 0 0 24px;
 }
 .mobileSheet .rail {
   min-height: 0;
@@ -835,32 +1974,45 @@
   border-right: 0;
 }
 
+/* ---------- 消息 ---------- */
+
+/* content-visibility: auto 让浏览器跳过视口外消息的布局与绘制。
+ * 一次运行动辄几百条工具记录，全部参与布局就足以让滚动掉帧；
+ * 配合 contain-intrinsic-size 给出占位高度，滚动条不会在跳过时跳动。
+ * 这是一条纯渲染优化，不改变任何视觉。 */
 .messageRow {
   min-width: 0;
-  margin: 24px 0 18px;
-  border-top: 1px solid var(--border);
+  margin: 28px 0 18px;
   padding-top: 14px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
 }
 .messageLabel {
   display: flex;
   align-items: center;
   gap: 7px;
   margin-bottom: 12px;
-  color: var(--muted-foreground);
-  font-family: var(--font-mono, monospace);
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
+  color: var(--accent-foreground);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
 }
 .messageLabel > :last-child {
   margin-left: auto;
   letter-spacing: normal;
+  text-transform: none;
 }
+/* 用户发言：漫画里的对白框 —— 浅粉底、大圆角、左侧一条缎带 */
 .userBody {
   min-width: 0;
-  border-left: 2px solid var(--foreground);
-  padding-left: 14px;
-  font-size: 14px;
+  border: 1px solid var(--lace-edge);
+  border-left: 4px solid var(--sakura);
+  border-radius: 6px var(--radius) var(--radius) 6px;
+  background: color-mix(in srgb, var(--sakura) 12%, var(--paper));
+  padding: 14px 18px;
+  font-size: 16px;
   line-height: 1.85;
   overflow-wrap: anywhere;
 }
@@ -873,12 +2025,14 @@
 }
 .answerRow {
   min-width: 0;
-  margin: 18px 0 26px;
+  margin: 18px 0 28px;
   padding-top: 8px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
 }
 .answerBody {
   min-width: 0;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.85;
   overflow-wrap: anywhere;
 }
@@ -890,50 +2044,61 @@
 }
 .answerBody pre,
 .answerBody code {
-  border-radius: 0;
+  border-radius: var(--radius);
+}
+.answerBody pre {
+  border: 1px solid var(--lace-edge);
+  background: var(--muted);
 }
 .executionRow {
   display: flex;
   width: 100%;
-  min-height: 30px;
+  min-height: 32px;
   align-items: flex-start;
   gap: 7px;
-  padding: 6px 0;
+  border-radius: var(--radius-btn);
+  padding: 6px 12px;
   text-align: left;
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: 13px;
+  line-height: 1.65;
+  transition: background-color 160ms;
 }
 .toolName {
   max-width: 40%;
   min-width: 0;
   flex-shrink: 0;
   overflow: hidden;
-  font-family: var(--font-mono, monospace);
-  font-weight: 500;
+  font-family: var(--font-code);
+  font-size: 12px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--accent-foreground);
 }
 .executionRow:hover {
-  background: color-mix(in srgb, var(--muted) 60%, transparent);
+  background: color-mix(in srgb, var(--sakura) 14%, transparent);
 }
 .codeDetails {
   max-height: 40dvh;
   min-width: 0;
   overflow: auto;
-  margin: 4px 0 10px 19px;
-  border-left: 2px solid var(--border);
+  margin: 6px 0 12px 19px;
+  border: 1px solid var(--lace-edge);
+  border-left: 3px solid var(--sakura);
+  border-radius: 6px var(--radius) var(--radius) 6px;
   background: var(--muted);
-  padding: 12px;
+  padding: 14px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-family: var(--font-mono, monospace);
-  font-size: 14px;
+  font-family: var(--font-code);
+  font-size: 13px;
   line-height: 1.8;
 }
 .focusedTool {
-  border: 1px solid var(--foreground);
-  border-left: 3px solid var(--prts-signal, #18d1ff);
-  padding: 8px 12px;
+  border: 1px solid var(--sakura);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--sakura) 8%, var(--paper));
+  padding: 10px 14px;
 }
 
 @keyframes signal {
@@ -941,105 +2106,147 @@
     opacity: 0.3;
   }
 }
+
 @media (prefers-reduced-motion: reduce) {
   .progressSignal,
   .delegationPulse {
     animation: none;
   }
+  .quickStart:hover,
+  .landingInner::before,
+  .landingInner::after {
+    transform: none;
+    animation: none;
+  }
 }
+
+@media (max-width: 1279px) {
+  /* Below 1280px there is no room for the transcript plus a 248px rail beside
+     it, so the rail would otherwise be silently invisible — the operator sees
+     "nothing changed" and has no way to notice the panel exists. Instead it
+     becomes a bottom drawer the header button toggles. */
+  /* The panels become a single column; the rail floats as a drawer. */
+  .chatSplit > [data-slot="resizable-panel"] {
+    flex: 1 1 100%;
+  }
+  .chatSplit > [data-slot="resizable-handle"] {
+    display: none;
+  }
+  /* Hide the resizable column but keep the floating drawer visible when the
+     operator opens it from the header button. */
+  .chatSplit .contextResize {
+    display: block;
+    position: static;
+    width: 0;
+    min-width: 0;
+    flex: 0 0 0;
+    overflow: visible;
+  }
+  .chatSplit[data-context="true"] .contextRail {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    width: min(360px, 92vw);
+    max-height: 62dvh;
+    display: none;
+    border-left: 1px solid var(--lace-edge);
+    border-top: 1px solid var(--lace-edge);
+    border-radius: 24px 0 0 0;
+    box-shadow: -10px -10px 32px rgba(255, 183, 197, 0.45);
+  }
+  .chatSplit[data-context="true"][data-context-open="true"] .contextRail {
+    display: block;
+  }
+}
+
 @media (max-width: 767px) {
   .grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .mobileBar {
     display: flex;
-    height: 43px;
+    height: 46px;
     flex-shrink: 0;
     align-items: center;
     gap: 10px;
-    border-bottom: 1px solid var(--border);
-    padding: 0 10px;
+    border-bottom: 1px solid var(--lace-edge);
+    padding: 0 12px;
   }
   .mobileBar [data-slot="button"] {
-    min-height: 32px;
-    border-radius: 0;
+    min-height: 34px;
+    border-radius: var(--radius-btn);
   }
   .chatHeader {
-    min-height: 48px;
+    min-height: 52px;
     gap: 7px;
-    padding: 9px 14px;
+    padding: 10px 14px;
   }
   .delegationHeading {
-    padding: 8px 10px;
+    padding: 10px 12px;
   }
   .delegationGrid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .chatSplit[data-ops="true"] {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .operationsRail {
     max-height: 42dvh;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--lace-edge);
     border-left: 0;
   }
   .missionBar {
     padding: 8px 14px;
   }
-  .delegationCard {
-    border-right: 0;
-  }
   .telemetry {
     width: 100%;
-    font-size: 14px;
+    font-size: 11px;
   }
   .transcript {
-    padding: 18px 14px 24px;
+    padding: 20px 16px 28px;
   }
   .landing {
     align-items: center;
-    padding: 28px 22px;
+    padding: 28px 20px;
   }
   .landingMark {
-    width: 32px;
-    height: 32px;
-    margin-bottom: 18px;
+    width: 44px;
+    height: 44px;
+    margin-bottom: 20px;
   }
   .landingWordmark {
     font-size: 40px;
   }
   .landingTitle {
     margin-top: 22px;
-    font-size: 18px;
+    font-size: 19px;
   }
   .landingDescription {
     font-size: 14px;
+  }
+  .landingInner::before {
+    right: 2%;
   }
   .quickStarts {
     grid-template-columns: 1fr;
     margin-top: 24px;
   }
   .quickStart {
-    padding: 12px 0;
-  }
-  .quickStart + .quickStart {
-    border-top: 1px solid var(--border);
-    border-left: 0;
+    padding: 14px;
   }
   .composer {
-    padding: 10px 12px 4px;
+    padding: 12px 12px 6px;
   }
   .composerInput {
     gap: 4px;
-    padding: 4px;
+    padding: 6px;
+    border-radius: 20px;
   }
   .composerInput textarea {
     min-height: 42px;
-    font-size: 14px;
+    font-size: 16px;
   }
   .profileBar {
     gap: 5px;
-    padding: 7px 12px max(10px, env(safe-area-inset-bottom));
+    padding: 8px 12px max(10px, env(safe-area-inset-bottom));
   }
   .profileButton {
     max-width: 100%;
@@ -1048,7 +2255,7 @@
     max-width: 132px;
   }
   .memory {
-    padding: 5px 14px;
+    padding: 6px 14px;
   }
   .memoryHeading {
     gap: 4px 7px;
@@ -1058,42 +2265,23 @@
     gap: 8px;
   }
   .background {
-    padding: 10px 11px;
+    padding: 10px 12px;
   }
   .backgroundActions {
     width: 100%;
     margin-left: 0;
   }
   .progress {
-    padding: 8px 14px;
+    padding: 9px 14px;
   }
   .userBody {
-    padding-left: 11px;
-    font-size: 14px;
+    padding: 12px 14px;
+    font-size: 15px;
   }
   .answerBody {
-    font-size: 14px;
+    font-size: 15px;
   }
   .messageRow {
-    margin-top: 18px;
+    margin-top: 20px;
   }
-}
-
-/* Readable controls and transcript, consistent with the shared workbench. */
-.profileButton,
-.profileOption {
-  font-size: 16px;
-  min-height: 44px;
-}
-.composerInput textarea {
-  font-size: 17px;
-  line-height: 1.75;
-}
-.userBody,
-.answerBody {
-  font-size: 17px;
-  line-height: 1.85;
-}
-.codeDetails {
-  font-size: 15px;
 }

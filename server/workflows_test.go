@@ -43,6 +43,17 @@ func TestCTFDelegationToolsAreExposed(t *testing.T) {
 	if toolsFor("solver")["delegate_agents"] || toolsFor("writeup")["delegate_agents"] {
 		t.Fatal("only command gets the parallel delegation tool")
 	}
+	// Every delegating role must be able to look in on its children while they
+	// run — otherwise the only way to learn a child is stuck is to wait for it,
+	// which is how the benchmark run burned its whole budget twice over.
+	for _, key := range []string{"triage", "command", "solver", "writeup"} {
+		if !toolsFor(key)["check_children"] {
+			t.Errorf("%s cannot watch its children", key)
+		}
+	}
+	if toolsFor("custom_solver")["check_children"] {
+		t.Error("custom agents should not expose the children watcher")
+	}
 }
 
 func TestDelegatedConversationPersistsResult(t *testing.T) {

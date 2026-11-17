@@ -66,7 +66,8 @@ type PreferencePersistenceConfig = {
  * Default preference values on first load.
  */
 export const PREFERENCE_DEFAULTS: PreferenceValueMap = {
-  theme_mode: "system",
+  // 少女漫画风是 light 主题：珍珠白纸底 + 樱花粉，深色只作为可选分支存在。
+  theme_mode: "light",
   theme_preset: "default",
   font: "geist",
   content_layout: "full-width",

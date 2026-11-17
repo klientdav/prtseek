@@ -2,12 +2,15 @@
 
 import * as React from "react";
 
-import { ArrowUpIcon, BotIcon, ChevronDownIcon, ChevronRightIcon, Paperclip, Square, TerminalIcon, X, ZapIcon } from "lucide-react";
+import { ArrowUpIcon, BotIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, GaugeIcon, Paperclip, Square, TerminalIcon, X, ZapIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import styles from "@/components/chat-workspace.module.css";
-import { ConversationList } from "@/components/conversation-list";
-import { ConversationOverview } from "@/components/conversation-overview";
+import { ContextPanel } from "@/components/context-panel";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { useChatLayout } from "@/lib/chat-layout";
+import { ClueBoard } from "@/components/clue-board";
+import { TaskManager } from "@/components/task-manager";
 import { ReasoningControl } from "@/components/reasoning-control";
 import { Transcript } from "@/components/transcript";
 import { Button } from "@/components/ui/button";
@@ -15,15 +18,13 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { mergeActivities } from "@/lib/activity-merge";
 import { api } from "@/lib/api";
 import { auth } from "@/lib/auth";
-import { type PendingChat, type UploadedFile, uploadChatFiles } from "@/lib/chat-attachments";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
-import { executionLabel, outcomeLabel } from "@/lib/ctf-status";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { hideResearchEvidenceAnnotation } from "@/lib/research-evidence";
-import type { Activity, Agent, Conversation, LLMProfile } from "@/lib/types";
+import type { Activity, Agent, ChatAttachment, Conversation, ConvFolder, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { type ConversationOverview as Overview, type Delegation, type DelegationActivity, workflowsApi } from "@/lib/workflows-api";
+import { type ConvContext, type Delegation, type DelegationActivity, type DelegationNode, workflowsApi } from "@/lib/workflows-api";
 
 const legacyAgentKeys = new Set(["goals", "planner", "mainagent", "worker", "reporter", "ctf_triage", "ctf_planner", "ctf_worker", "ctf_verifier", "ctf_writeup"]);
 
@@ -54,10 +55,10 @@ function Composer({
   const picker = React.useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = React.useState(false);
   const appendFiles = React.useCallback((incoming: File[]) => {
-    if (disabled || !incoming.length) return;
+    if (!incoming.length) return;
     const known = new Set(files.map((file) => `${file.name}:${file.size}:${file.lastModified}`));
     onFilesChange?.([...files, ...incoming.filter((file) => !known.has(`${file.name}:${file.size}:${file.lastModified}`))]);
-  }, [disabled, files, onFilesChange]);
+  }, [files, onFilesChange]);
   return (
     <div className={styles.composer}>
       {files.length > 0 && (
@@ -71,7 +72,6 @@ function Composer({
               <button
                 type="button"
                 aria-label={`移除附件 ${file.name}`}
-                disabled={disabled}
                 onClick={() => onFilesChange?.(files.filter((_, item) => item !== index))}
               >
                 <X className="size-3" />
@@ -262,6 +262,8 @@ function LLMProfileRow({
           </button>
         </PopoverContent>
       </Popover>
+      {/* 思考强度紧挨着模型选择器：两者是同一层决策（用哪个模型 + 想多深），
+          分开放会让人忘了它存在。 */}
       {onEffortChange && (
         <ReasoningControl
           profileId={resolved ? Number(resolved.id) : undefined}
@@ -286,7 +288,7 @@ function DraftChat({
 }: {
   agents: Agent[];
   profiles: LLMProfile[];
-  onStarted: (c: Conversation, pending?: PendingChat) => void;
+  onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }) => void;
 }) {
   const [agentKey, setAgentKey] = React.useState("triage");
   const [llmProfileId, setLlmProfileId] = React.useState<number | null>(null);
@@ -294,7 +296,6 @@ function DraftChat({
   const [input, setInput] = React.useState("");
   const [files, setFiles] = React.useState<File[]>([]);
   const [sending, setSending] = React.useState(false);
-  const uploads = React.useRef<UploadedFile[]>([]);
 
   React.useEffect(() => {
     if (agents.some((agent) => agent.key === agentKey)) return;
@@ -316,21 +317,20 @@ function DraftChat({
     try {
       const c = await api.createConversation(agentKey, "", Number(profile.id), effort);
       created = c;
-      uploads.current = await uploadChatFiles(files, uploads.current, (batch) => api.chatUpload("session", String(c.id), batch));
-      const attachments = uploads.current.map((item) => item.attachment);
+      const attachments = files.length > 0 ? (await api.chatUpload("session", String(c.id), files)).attachments : [];
       await api.sendConversationMessage(c.id, msg || "请分析已附加的题目文件。", attachments);
       setFiles([]);
       onStarted({ ...c, running: true });
     } catch (e) {
       toast.error("发送失败：" + (e as Error).message);
-      if (created) onStarted(created, { input, files, uploads: uploads.current });
+      if (created) onStarted(created, { input });
       setSending(false);
     }
   }
 
   return (
-    <div className="flex min-h-0 flex-1 items-center justify-center px-3 sm:px-8">
-      <div className="w-full max-w-3xl">
+    <div className="flex min-h-0 flex-1 flex-col justify-end px-3 pb-3 sm:px-8 sm:pb-6">
+      <div className="w-full max-w-3xl self-center">
         <Composer
           value={input}
           onChange={setInput}
@@ -357,8 +357,92 @@ function DraftChat({
   );
 }
 
+// RunClock shows how long the current run has been going. Time is the one budget
+// a run cannot recover: a CTF turn silently burning 20 minutes looks identical
+// to one burning 20 seconds until you see a number. It ticks locally so it stays
+// smooth between the 1s polls, and resets whenever a new run starts.
+// RunClock is the conversation's TOTAL solving time: it accumulates while the
+// agent runs and freezes when it stops, then resumes from where it left off.
+//
+// It used to reset on every stop, which made it a per-turn timer — useless for
+// the question an operator actually asks, "how long have I spent on this
+// challenge". Keeping a running total means a pause/continue cycle reads as one
+// session, and a long pause is visible as a flat stretch rather than vanishing.
+function RunClock({ conversationId, running }: { conversationId: number; running: boolean }) {
+  const [total, setTotal] = React.useState(0);
+  // accumulated is the banked time from earlier runs; since is when the current
+  // run started (null while stopped).
+  const accumulated = React.useRef(0);
+  const since = React.useRef<number | null>(null);
+  const storageKey = `prtseek.solve-time:${conversationId}`;
+
+  // Restore this conversation's banked time when switching threads.
+  React.useEffect(() => {
+    const stored = Number(getLocalStorageValue(storageKey));
+    accumulated.current = Number.isFinite(stored) && stored > 0 ? stored : 0;
+    since.current = null;
+    setTotal(accumulated.current);
+  }, [storageKey]);
+
+  React.useEffect(() => {
+    if (!running) {
+      // Freeze: bank what this run accumulated and remember it.
+      if (since.current != null) {
+        accumulated.current += Math.floor((Date.now() - since.current) / 1000);
+        since.current = null;
+        setTotal(accumulated.current);
+        setLocalStorageValue(storageKey, String(accumulated.current));
+      }
+      return;
+    }
+    if (since.current == null) since.current = Date.now();
+    const tick = () => {
+      const live = since.current == null ? 0 : Math.floor((Date.now() - since.current) / 1000);
+      setTotal(accumulated.current + live);
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [running, storageKey]);
+
+  // Persist periodically too, so a page reload mid-run does not lose the total.
+  React.useEffect(() => {
+    if (!running) return;
+    const flush = () => {
+      const live = since.current == null ? 0 : Math.floor((Date.now() - since.current) / 1000);
+      setLocalStorageValue(storageKey, String(accumulated.current + live));
+    };
+    const timer = setInterval(flush, 15000);
+    return () => clearInterval(timer);
+  }, [running, storageKey]);
+
+  if (total <= 0 && !running) return null;
+  const hh = Math.floor(total / 3600);
+  const mm = String(Math.floor((total % 3600) / 60)).padStart(2, "0");
+  const ss = String(total % 60).padStart(2, "0");
+  const text = hh > 0 ? `${hh}:${mm}:${ss}` : `${mm}:${ss}`;
+  // >60min amber, >2h red: these are "you have been at this a while" markers,
+  // not per-turn warnings, now that the number is cumulative.
+  const tone = total >= 7200 ? "danger" : total >= 3600 ? "warn" : undefined;
+  return (
+    <span className={styles.runClock} data-tone={tone} data-paused={!running || undefined} title={running ? "累计解题时长（运行中）" : "累计解题时长（已暂停）"}>
+      <ClockIcon className="size-3" />
+      {text}
+      {!running && <span className={styles.runClockPaused}>暂停</span>}
+    </span>
+  );
+}
+
+function compactPercent(context: ConvContext): number {
+  if (!context.compact_at_tokens || !context.prompt_tokens) return 0;
+  return Math.round((context.prompt_tokens / context.compact_at_tokens) * 100);
+}
+
 function delegationStateLabel(state: string, running: boolean) {
-  return executionLabel(state, running);
+  if (running || state === "running") return "执行中";
+  if (state === "completed") return "已完成";
+  if (state === "cancelled") return "已取消";
+  return "失败";
 }
 
 function delegationActivityLabel(activity: DelegationActivity) {
@@ -397,7 +481,6 @@ function DelegationConsole({ delegations }: { delegations: Delegation[] }) {
               <div className={styles.delegationBody}>
                 <div className={styles.delegationTaskMeta}>SESSION #{job.id} <span>· {job.activities.length} 条动态</span></div>
                 <p className={styles.delegationTitle}>{job.title || "未命名子任务"}</p>
-                <p className="py-1 text-xs text-muted-foreground">目标：{outcomeLabel(job.outcome?.state ?? "unverified")}{job.outcome?.summary ? ` · ${job.outcome.summary}` : ""}</p>
                 {job.activities.length > 0 ? (
                   <ol className={styles.delegationActivity}>
                     {job.activities.slice(-8).map((activity) => (
@@ -434,25 +517,33 @@ function ChatView({
   profiles,
   initial,
   onConvUpdated,
+  onSelectConversation,
 }: {
   conv: Conversation;
   profiles: LLMProfile[];
-  initial?: PendingChat;
+  initial?: { input?: string };
   onConvUpdated: () => void;
+  onSelectConversation: (id: number) => void;
 }) {
   const [messages, setMessages] = React.useState<Activity[]>([]);
   const [delegations, setDelegations] = React.useState<Delegation[]>([]);
-  const [overview, setOverview] = React.useState<Overview | null>(null);
+  // Transcript/context split, persisted per browser.
+  const chatLayout = useChatLayout("prtseek-chat-split", ["transcript", "context"]);
+  const [context, setContext] = React.useState<ConvContext | null>(null);
+  const [tree, setTree] = React.useState<DelegationNode[]>([]);
+  // Wide screens always show the rail; narrow ones start collapsed. Initialised
+  // from the viewport so the operator never has to hunt for a hidden panel.
+  const [contextOpen, setContextOpen] = React.useState(
+    () => typeof window === "undefined" || window.innerWidth >= 1280,
+  );
   const [input, setInput] = React.useState(initial?.input ?? "");
-  const [files, setFiles] = React.useState<File[]>(initial?.files ?? []);
-  const uploads = React.useRef<UploadedFile[]>(initial?.uploads ?? []);
+  const [files, setFiles] = React.useState<File[]>([]);
   const [running, setRunning] = React.useState(!!conv.running);
   const [busy, setBusy] = React.useState(false);
   const [hasMore, setHasMore] = React.useState(false);
   const [loadingOlder, setLoadingOlder] = React.useState(false);
   const [error, setError] = React.useState("");
   const cursor = React.useRef(0);
-  const mutationEpoch = React.useRef(0);
   const end = React.useRef<HTMLDivElement>(null);
   const follow = React.useRef(true);
   const fetchDetail = React.useCallback((seq: number) => api.conversationMsgDetail(conv.id, seq), [conv.id]);
@@ -461,27 +552,26 @@ function ChatView({
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     let loaded = false;
-    let active = !!conv.running;
     async function poll() {
-      const epoch = mutationEpoch.current;
       try {
-        const [jobs, status, result] = await Promise.all([
+        const [jobs, ctx, forest] = await Promise.all([
           workflowsApi.delegations(conv.id).catch(() => null),
-          workflowsApi.overview(conv.id).catch(() => null),
-          loaded ? api.conversationMessages(conv.id, cursor.current) : api.conversationHistory(conv.id, 0, 200),
+          workflowsApi.context(conv.id).catch(() => null),
+          workflowsApi.delegationTree(conv.id).catch(() => null),
         ]);
-        if (!live || epoch !== mutationEpoch.current) return;
         if (live && jobs) setDelegations(jobs.items);
-        if (status) setOverview(status);
-        active = result.running;
+        if (live && ctx) setContext(ctx);
+        if (live && forest) setTree(forest.items);
         if (!loaded) {
+          const result = await api.conversationHistory(conv.id, 0, 200);
           if (!live) return;
           setMessages(result.items);
-          setHasMore("hasMore" in result && Boolean(result.hasMore));
+          setHasMore(result.hasMore);
           cursor.current = result.cursor;
           setRunning(result.running);
           loaded = true;
         } else {
+          const result = await api.conversationMessages(conv.id, cursor.current);
           if (!live) return;
           setMessages((items) => mergeActivities(items, result.items));
           cursor.current = Math.max(cursor.current, result.cursor);
@@ -491,7 +581,7 @@ function ChatView({
       } catch (e) {
         if (live) setError((e as Error).message);
       } finally {
-        if (live) timer = setTimeout(() => void poll(), document.hidden ? 10000 : active ? 1000 : 3000);
+        if (live) timer = setTimeout(() => void poll(), 1000);
       }
     }
     void poll();
@@ -523,18 +613,13 @@ function ChatView({
 
   async function send() {
     if ((!input.trim() && files.length === 0) || busy) return;
-    mutationEpoch.current++;
     setBusy(true);
     try {
-      uploads.current = await uploadChatFiles(files, uploads.current, (batch) => api.chatUpload("session", String(conv.id), batch));
-      const attachments = uploads.current.map((item) => item.attachment);
+      const attachments = files.length > 0 ? (await api.chatUpload("session", String(conv.id), files)).attachments : [];
       await api.sendConversationMessage(conv.id, input.trim() || "请分析已附加的题目文件。", attachments, running);
-      mutationEpoch.current++;
-      setOverview(null);
       setInput("");
       setFiles([]);
       setRunning(true);
-      uploads.current = [];
       follow.current = true;
     } catch (e) {
       toast.error((e as Error).message);
@@ -568,14 +653,35 @@ function ChatView({
   }
 
   return (
-    <div className={styles.chatSplit} data-ops={delegations.length > 0 || undefined}>
+    <ResizablePanelGroup
+      orientation="horizontal"
+      defaultLayout={chatLayout.defaultLayout}
+      onLayoutChanged={chatLayout.onLayoutChanged}
+      className={styles.chatSplit}
+      data-ops={delegations.length > 0 || undefined}
+      data-context={true}
+      data-context-open={contextOpen || undefined}
+    >
+      <ResizablePanel id="transcript" minSize="40%" className="contents">
       <main className={styles.chatMain}>
       <div className={styles.missionBar}>
         <span className={styles.missionEyebrow}>CTF CONTROL / SESSION #{conv.id}</span>
         <span className={styles.missionRole}>{conv.agent_key}</span>
         <span className={styles.missionRun} data-live={running}>{running ? "● 运行中" : "待命"}</span>
+        <RunClock conversationId={conv.id} running={running} />
+        {/* 窄屏上右侧面板会变成浮层，必须有按钮能开合，否则用户看不出它存在。 */}
+        <button
+          type="button"
+          className={styles.contextToggle}
+          aria-expanded={contextOpen}
+          aria-controls="context-panel"
+          onClick={() => setContextOpen(!contextOpen)}
+          title="上下文占用"
+        >
+          <GaugeIcon className="size-3.5" />
+          {context ? `${Math.min(100, compactPercent(context))}%` : "上下文"}
+        </button>
       </div>
-      <ConversationOverview id={conv.id} overview={overview} />
       {error && (
         <p role="alert" className="px-6 py-2 text-sm text-destructive">
           记录加载失败：{error}
@@ -621,8 +727,29 @@ function ChatView({
         />
       </div>
       </main>
-      {delegations.length > 0 && <aside className={styles.operationsRail}><DelegationConsole delegations={delegations} /></aside>}
-    </div>
+      </ResizablePanel>
+      <ResizableHandle withHandle />
+      {/* Right rail: 子 Agent 动态 on top, 上下文 below. Vertically resizable so
+          the operator can give the live feed room while a fan-out is running and
+          shrink it back afterwards. */}
+      <ResizablePanel id="context" defaultSize="16%" minSize="10%" maxSize="34%" className={styles.contextResize}>
+        <ResizablePanelGroup orientation="vertical" className="h-full w-full">
+          {delegations.length > 0 && (
+            <>
+              <ResizablePanel id="ops" defaultSize="45%" minSize="15%" className="min-h-0 overflow-y-auto">
+                <DelegationConsole delegations={delegations} />
+              </ResizablePanel>
+              <ResizableHandle withHandle />
+            </>
+          )}
+          <ResizablePanel id="context-body" minSize="20%" className="min-h-0">
+            <div id="context-panel" className="h-full">
+              <ContextPanel context={context} tree={tree} selectedId={conv.id} onSelect={onSelectConversation} />
+            </div>
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </ResizablePanel>
+    </ResizablePanelGroup>
   );
 }
 
@@ -637,11 +764,20 @@ function rememberConversation(id: number | null) {
 }
 
 export default function ChatPage() {
+  // Persisted column widths: the useful split depends on the task (reading a long
+  // transcript vs. writing clue notes), so it is remembered per browser.
+  const layout = useChatLayout("prtseek-chat-columns", ["tasks", "main"]);
   const [agents, setAgents] = React.useState<Agent[]>([]);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [selected, setSelected] = React.useState<Conversation | null>(null);
   const [conversations, setConversations] = React.useState<Conversation[]>([]);
-  const [pending, setPending] = React.useState<PendingChat>();
+  const [folders, setFolders] = React.useState<ConvFolder[]>([]);
+  // The folder view is a mode, not a route: selecting a folder shows its clue
+  // board in the main pane; selecting a conversation shows the chat as before.
+  const [selectedFolder, setSelectedFolder] = React.useState<ConvFolder | null>(null);
+  // Folder a brand-new conversation should join, chosen by "新对话" inside a folder.
+  const [pendingFolderId, setPendingFolderId] = React.useState<number | undefined>();
+  const [pending, setPending] = React.useState<{ input?: string; attachments?: ChatAttachment[] }>();
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
   const [showHistory, setShowHistory] = React.useState(false);
@@ -652,9 +788,18 @@ export default function ChatPage() {
     const version = ++request.current;
     setLoading(true);
     try {
-      const items = (await api.conversations()).filter((item) => !legacyAgentKeys.has(item.agent_key));
+      const [all, folderList] = await Promise.all([api.conversations(), api.convFolders()]);
+      const items = all.filter((item) => !legacyAgentKeys.has(item.agent_key));
       if (version !== request.current) return;
       setConversations(items);
+      setFolders(folderList);
+      // Keep the open folder in sync with its refreshed row (clue text may have
+      // changed elsewhere); drop it only if it was deleted.
+      setSelectedFolder((prev) => {
+        if (!prev) return prev;
+        const fresh = folderList.find((folder) => folder.id === prev.id);
+        return fresh ?? null;
+      });
       const current = items.find((item) => item.id === activeId.current) ?? null;
       activeId.current = current?.id ?? null;
       setSelected(current);
@@ -701,6 +846,11 @@ export default function ChatPage() {
   function selectConversation(conversation: Conversation | null) {
     activeId.current = conversation?.id ?? null;
     setSelected(conversation);
+    // Leaving the folder view is part of selecting a conversation: without this,
+    // `selectedFolder` stayed set and the main pane kept rendering the clue board
+    // while the sidebar highlighted the conversation — clicking a session after
+    // opening 线索区 appeared to do nothing.
+    if (conversation) setSelectedFolder(null);
     setPending(undefined);
     rememberConversation(activeId.current);
     setShowHistory(false);
@@ -719,26 +869,59 @@ export default function ChatPage() {
         </Button>
         <span className="truncate">{selected?.title || "新对话"}</span>
       </div>
-      <div className="conversation-layout" data-history-open={showHistory}>
-        <div id="conversation-history" className="conversation-history">
-          <ConversationList
+      {/* Three resizable columns: 任务管理 | 对话/线索 | 上下文。
+          Widths are draggable and persisted per browser, because the useful split
+          depends entirely on what you are doing — reading a long transcript wants
+          a narrow sidebar; writing clue notes wants a wide one. */}
+      <ResizablePanelGroup
+        orientation="horizontal"
+        defaultLayout={layout.defaultLayout}
+        onLayoutChanged={layout.onLayoutChanged}
+        className="conversation-layout"
+        data-history-open={showHistory}
+      >
+        <ResizablePanel id="tasks" defaultSize="18%" minSize="12%" maxSize="40%" className="conversation-history" data-history-panel>
+          <div id="conversation-history">
+          <TaskManager
+            folders={folders}
             items={conversations}
             selectedId={selected?.id}
+            selectedFolderId={selectedFolder?.id}
+            clueActive={!!selectedFolder}
             loading={loading}
             error={error}
             onSelect={selectConversation}
-            onNew={() => selectConversation(null)}
+            onSelectFolder={(folder) => {
+              setSelectedFolder(folder);
+              setSelected(null);
+              activeId.current = null;
+              rememberConversation(null);
+              setShowHistory(false);
+            }}
+            onNewConversation={(folderId) => {
+              setPendingFolderId(folderId);
+              setSelectedFolder(null);
+              selectConversation(null);
+            }}
             onReload={reload}
           />
-        </div>
-        <div className="conversation-main">
-          {selected ? (
+          </div>
+        </ResizablePanel>
+        <ResizableHandle withHandle />
+        <ResizablePanel id="main" minSize="35%" className="conversation-main">
+          {selectedFolder ? (
+            <ClueBoard folder={selectedFolder} onUpdated={() => void reload()} />
+          ) : selected ? (
             <ChatView
               key={selected.id}
               conv={selected}
               profiles={profiles}
               initial={pending}
               onConvUpdated={() => void reload()}
+              onSelectConversation={(id) => {
+                const target = conversations.find((item) => item.id === id);
+                if (target) selectConversation(target);
+              }}
             />
           ) : loading ? (
             <p role="status" className="p-6">
@@ -757,11 +940,21 @@ export default function ChatPage() {
                 selectConversation(conversation);
                 setPending(draft);
                 setConversations((items) => [conversation, ...items.filter((item) => item.id !== conversation.id)]);
+                // 在任务夹里点「新对话」时，新建的会话要落进那个任务夹——
+                // 否则用户得建完再手动拖一次，任务夹就失去了「装东西」的意义。
+                const folderId = pendingFolderId;
+                setPendingFolderId(undefined);
+                if (folderId) {
+                  void api
+                    .setConversationFolder(folderId, conversation.id)
+                    .then(() => reload())
+                    .catch((e) => toast.error("归入任务失败：" + (e as Error).message));
+                }
               }}
             />
           )}
-        </div>
-      </div>
+        </ResizablePanel>
+      </ResizablePanelGroup>
     </div>
   );
 }

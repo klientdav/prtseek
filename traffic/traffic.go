@@ -170,6 +170,9 @@ type Traffic struct {
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
+	// scope is the active task-scope matcher (安全底座②): requests to hosts it
+	// refuses answer 403 without being recorded. Nil = enforcement off (default).
+	scope atomic.Pointer[scopeMatcher]
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -387,6 +390,33 @@ func (t *Traffic) DB() *sql.DB { return t.db }
 type sink struct {
 	mproxy.BaseAddon
 	t *Traffic
+}
+
+// Requestheaders fires for both plain HTTP requests and CONNECT tunnels before
+// any forwarding decision. Out-of-scope targets (安全底座②) get an immediate 403
+// via f.Response, which go-mitmproxy treats as a short-circuit reply — the
+// request never reaches the target, and nothing is recorded (a blocked attempt
+// is policy, not evidence).
+func (s *sink) Requestheaders(f *mproxy.Flow) {
+	m := s.t.activeScope()
+	if m == nil || f.Request == nil || f.Request.URL == nil {
+		return
+	}
+	hostport := f.Request.URL.Host
+	if hostport == "" {
+		return
+	}
+	if m.Allows(hostport) {
+		return
+	}
+	host := hostOnly(hostport)
+	f.Response = &mproxy.Response{
+		StatusCode: 403,
+		Header:     make(http.Header),
+		Body:       []byte(refusedBody(m, host)),
+	}
+	f.Response.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	log.Printf("[traffic] scope: 拦截出范围请求 %s (task=%d)", host, m.TaskID())
 }
 
 func (s *sink) Response(f *mproxy.Flow) {

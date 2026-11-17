@@ -3,13 +3,10 @@ package server
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -19,7 +16,7 @@ import (
 const maxChatUpload = 128 << 20 // 128 MiB
 
 // safeChatID guards the {id} path segment against traversal — task ids are numeric,
-// session conversation IDs are resolved separately below.
+// session ids are alnum/_/- ; anything with "/" or ".." is rejected.
 var safeChatID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // chatAttachment is one uploaded file as the frontend + agent see it. Path is relative
@@ -66,23 +63,6 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法 id")
 		return
 	}
-	if sub == "sessions" {
-		conversationID, err := strconv.ParseInt(strings.TrimPrefix(id, "conv-"), 10, 64)
-		if err != nil || conversationID <= 0 {
-			writeErr(w, 400, "非法会话 id")
-			return
-		}
-		if s.m.pg == nil {
-			writeErr(w, 503, "数据库不可用")
-			return
-		}
-		c, err := s.m.pg.GetConversation(conversationID)
-		if err != nil || c == nil {
-			writeErr(w, 404, "会话不存在")
-			return
-		}
-		id = s.convBusyKey(conversationID)
-	}
 	if taskScoped {
 		if s.m.ResolveTask(id) == nil {
 			writeErr(w, 404, "task not found")
@@ -94,6 +74,18 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.engine.decInflight(id)
 	}
+	// 会话附件的落盘目录必须与 agent 的工作目录一致。
+	//
+	// agent 的 CWD 是 <workDir>/sessions/conv-<id>（agent/chat.go 用 busyKey 拼），
+	// 而前端上传时传的是裸会话 id（"90"）。早期这里直接拼 sessions/<id>，于是文件
+	// 落在 sessions/90/uploads/，agent 却在 sessions/conv-90/ 里找 —— 它报告「附件
+	// 不可访问」是完全正确的，因为那个路径确实不存在。
+	//
+	// 统一按 conv-<id> 落盘即与 agent 的 CWD 对齐；若传进来的 id 已经带了前缀也接受，
+	// 避免调用方与存储布局耦合。
+	if sub == "sessions" && !strings.HasPrefix(id, "conv-") {
+		id = "conv-" + id
+	}
 	dir := filepath.Join(s.m.dir, sub, id, "uploads")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		writeErr(w, 500, "建目录失败: "+err.Error())
@@ -104,7 +96,6 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "解析上传失败或超出大小限制: "+err.Error())
 		return
 	}
-	defer r.MultipartForm.RemoveAll()
 	files := r.MultipartForm.File["file"]
 	if len(files) == 0 {
 		writeErr(w, 400, "缺少上传文件(表单字段 file)")
@@ -112,13 +103,12 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]chatAttachment, 0, len(files))
 	for _, hdr := range files {
-		name := filepath.Base(hdr.Filename)
-		if !validUploadName(name) {
-			writeErr(w, 400, "非法附件名称")
-			return
+		name := filepath.Base(hdr.Filename) // strip any path component
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			continue
 		}
-		dest, err := saveUniqueChatUpload(dir, name, hdr)
-		if err != nil {
+		dest := uniqueUploadPath(dir, shellSafeName(name))
+		if err := saveUpload(hdr, dest); err != nil {
 			writeErr(w, 500, "保存失败: "+err.Error())
 			return
 		}
@@ -128,109 +118,87 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"attachments": out})
 }
 
-func (s *Server) conversationWorkDir(id int64) string {
-	return filepath.Join(s.m.dir, "sessions", s.convBusyKey(id))
-}
-
-func validUploadName(name string) bool {
-	return filepath.IsLocal(name) && name != "." && !strings.ContainsAny(name, "/\\:\x00\r\n")
-}
-
-// O_EXCL reserves a filename before copying, including concurrent uploads.
-func saveUniqueChatUpload(dir, name string, hdr *multipart.FileHeader) (string, error) {
-	src, err := hdr.Open()
-	if err != nil {
-		return "", err
+// uniqueUploadPath returns dir/name, or dir/name-1, dir/name-2… when it already exists,
+// so re-uploading the same filename never clobbers a prior attachment.
+// shellSafeName makes an uploaded filename safe to appear in a shell command.
+//
+// Why this matters: the upload name becomes part of an absolute path the AGENT
+// is told to use, and the agent then writes that path into Bash/PowerShell. A
+// browser attachment called "logd_x (1).zip" contains a space and parentheses —
+// PowerShell parses the parenthesis, Bash splits on the space — so every command
+// the agent composes around it fails. Observed in practice: five consecutive
+// failed `ls`/`file` calls on one attachment, which then burned the whole run.
+//
+// We do NOT delete information: the original name is still shown in the UI card
+// (`chatAttachment.Name` keeps it) and in the message manifest. Only the on-disk
+// component is normalised, because that is the part that reaches a shell.
+func shellSafeName(name string) string {
+	// filepath.Ext("...") is "." — a dot-only name has no real extension, and
+	// taking one leaves a dangling "." in the stem. Treat it as extension-less.
+	ext := filepath.Ext(name)
+	if strings.Trim(ext, ".") == "" {
+		ext = ""
 	}
-	defer src.Close()
-	return copyUniqueUpload(dir, name, src)
+	stem := strings.TrimSuffix(name, ext)
+	var b strings.Builder
+	for _, r := range stem {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == '-' || r == '_' || r == '.':
+			b.WriteRune(r)
+		case r > 0x7f:
+			// Keep CJK: it is shell-safe once quoted, and dropping it would make
+			// every Chinese filename collide into the same stem.
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	// Trim only separators that would be inert or misleading at the EDGES. An
+	// empty/"".".." stem is fully replaced, not trimmed into a dangling dot.
+	clean := strings.Trim(b.String(), ".")
+	if clean == "" || strings.Trim(clean, "._-") == "" {
+		clean = "upload"
+	}
+	// Bound the length so the full path stays well under Windows' 260-char limit
+	// even when nested several directories deep.
+	if r := []rune(clean); len(r) > 80 {
+		clean = string(r[:80])
+	}
+	return clean + ext
 }
 
-func copyUniqueUpload(dir, name string, src io.Reader) (string, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+func uniqueUploadPath(dir, name string) string {
+	dest := filepath.Join(dir, name)
+	if _, err := os.Stat(dest); os.IsNotExist(err) {
+		return dest
 	}
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
-	for i := 0; ; i++ {
-		candidate := name
-		if i > 0 {
-			candidate = fmt.Sprintf("%s-%d%s", stem, i, ext)
+	for i := 1; ; i++ {
+		cand := filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
+		if _, err := os.Stat(cand); os.IsNotExist(err) {
+			return cand
 		}
-		dest := filepath.Join(dir, candidate)
-		out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if os.IsExist(err) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		_, copyErr := io.Copy(out, src)
-		closeErr := out.Close()
-		if copyErr != nil || closeErr != nil {
-			_ = os.Remove(dest) // only this call's newly reserved file
-			if copyErr != nil {
-				return "", copyErr
-			}
-			return "", closeErr
-		}
-		return dest, nil
 	}
-}
-
-// Validate server-owned paths and metadata before accepting a message. Old
-// numeric-session uploads are copied on demand; original files are retained.
-func (s *Server) resolveConversationAttachments(id int64, in []chatAttachment) ([]chatAttachment, error) {
-	out := make([]chatAttachment, 0, len(in))
-	for _, a := range in {
-		name := strings.TrimPrefix(a.Path, "uploads/")
-		if a.Path != "uploads/"+name || !validUploadName(name) {
-			return nil, fmt.Errorf("非法附件路径，请重新选择附件")
-		}
-		base := s.conversationWorkDir(id)
-		root, err := os.OpenRoot(base)
-		var f *os.File
-		if err == nil {
-			f, err = root.Open(a.Path)
-			root.Close()
-		}
-		if os.IsNotExist(err) {
-			legacy, openErr := os.OpenRoot(filepath.Join(s.m.dir, "sessions", strconv.FormatInt(id, 10), "uploads"))
-			if openErr == nil {
-				old, oldErr := legacy.Open(name)
-				if oldErr == nil {
-					info, statErr := old.Stat()
-					if statErr == nil && info.Mode().IsRegular() {
-						var dest string
-						dest, err = copyUniqueUpload(filepath.Join(base, "uploads"), name, old)
-						if err == nil {
-							name = filepath.Base(dest)
-							a.Path = "uploads/" + name
-							f, err = os.Open(dest)
-						}
-					}
-					old.Close()
-				}
-				legacy.Close()
-			}
-		}
-		if err != nil || f == nil {
-			return nil, fmt.Errorf("附件 %s 不存在或无法读取，请重新上传", name)
-		}
-		info, err := f.Stat()
-		f.Close()
-		if err != nil || !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("附件 %s 不是可读取的文件", name)
-		}
-		out = append(out, chatAttachment{Name: name, Path: a.Path, Size: info.Size(), Abs: filepath.Join(base, a.Path)})
-	}
-	return out, nil
 }
 
 // composeAgentMessage appends an attachment manifest to the user's message so the agent
 // knows which files were uploaded and where to Read them. baseDir is the agent's working
 // dir (its CWD); we emit ABSOLUTE paths (baseDir + relative) so the agent can Read/Bash
 // them unambiguously regardless of how it interprets relative paths.
+// composeAgentMessage appends an attachment manifest to the user's message so the
+// agent knows which files were uploaded and where to Read them. baseDir is the
+// agent's working dir (its CWD).
+//
+// Path choice matters more than it looks. The upload handler returns `abs` — the
+// real absolute path on disk as it was written. Reconstructing that from baseDir +
+// relative path is an assumption about where the file landed, and when the upload
+// and agent directories disagreed (sessions/90 vs sessions/conv-90) the assumption
+// produced a path that did not exist: the agent correctly reported "attachment not
+// accessible" and the whole turn was lost. Prefer the recorded absolute path; fall
+// back to baseDir only for older clients that do not send one.
 func composeAgentMessage(msg string, atts []chatAttachment, baseDir string) string {
 	if len(atts) == 0 {
 		return msg
@@ -239,7 +207,16 @@ func composeAgentMessage(msg string, atts []chatAttachment, baseDir string) stri
 	b.WriteString(msg)
 	b.WriteString("\n\n【用户上传的附件】(绝对路径，需要时用 Read/Bash 查看)：")
 	for _, a := range atts {
-		fmt.Fprintf(&b, "\n- %s（%s）", filepath.Join(baseDir, a.Path), humanBytes(a.Size))
+		path := a.Abs
+		if path == "" {
+			path = filepath.Join(baseDir, a.Path)
+		}
+		fmt.Fprintf(&b, "\n- %s（%s）", path, humanBytes(a.Size))
+		// Say plainly when the file is not where we claim. A manifest that names a
+		// path the agent then cannot open wastes its whole first turn.
+		if _, err := os.Stat(path); err != nil {
+			b.WriteString("  ⚠ 该路径当前不可读，请先用 Bash 的 ls 确认实际位置，或请用户重新上传。")
+		}
 	}
 	return b.String()
 }

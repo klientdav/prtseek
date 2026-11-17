@@ -310,8 +310,11 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			return msg, sr, usage, nil
 		}
 		// profileID=0: 显式链已被清空;非额度错误:透传。二者都不改任务 failover 状态。
+		//
+		// 透传前压缩：上游 5xx 会回整页 HTML（Cloudflare 520 实测 6KB），SDK 原样
+		// 拼进 error 字符串后，这页会进入终态摘要、活动记录和 token 计数。
 		if selection.profileID == 0 || !isQuotaExhaustedError(callErr) {
-			return llm.Message{}, "", llm.Usage{}, callErr
+			return llm.Message{}, "", llm.Usage{}, agent.CompactProviderError(callErr)
 		}
 		transition, markErr := hooks.exhaust(selection, callErr)
 		if markErr != nil {
@@ -397,12 +400,14 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						return
 					}
 				}
+				// 压缩后再冒泡：整页 HTML 不该进终态摘要 / 活动记录。
+				compact := agent.CompactProviderError(streamErr)
 				if committed {
 					// Partial output can already have started a tool. This applies to
 					// transport/overload errors too, not only quota failover failures.
-					yield(llm.StreamEvent{}, &taskLLMError{taskID: taskID, cause: streamErr})
+					yield(llm.StreamEvent{}, &taskLLMError{taskID: taskID, cause: compact})
 				} else {
-					yield(llm.StreamEvent{}, streamErr)
+					yield(llm.StreamEvent{}, compact)
 				}
 				return
 			}
@@ -637,6 +642,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetNoaEnabled(s.m.NoaCompactionEnabled)     // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
 	wk.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
 	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	agent.SetWebFetchConfig(s.m.ProxyAddr(), s.m.ProxyCACert())
 	wk.SetWebSearch(s.webSearchFor("worker"))
 	wk.SetConstraintInject(s.constraintInjectWorker) // 操作约束注入 worker(可配置,默认开)
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
@@ -648,6 +654,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	agent.SetWebFetchConfig(s.m.ProxyAddr(), s.m.ProxyCACert())
 	pl.SetWebSearch(s.webSearchFor("planner"))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // 操作约束注入 planner(可配置,默认开)
 	// cold-digest §7: 冷节点后台压缩。引擎经权威解析器实际驱动的就是这套 per-task planner
@@ -661,6 +668,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetMaxTokens(mainRuntime.maxTokens)
 	main.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
 	main.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	agent.SetWebFetchConfig(s.m.ProxyAddr(), s.m.ProxyCACert())
 	main.SetWebSearch(s.webSearchFor("mainagent"))
 	main.SetSteerWork(s.engine.SteerWork) // steer_work：人对运行中 work 实时纠偏
 	bundle := &taskAgentBundle{
@@ -707,6 +715,7 @@ func (s *Server) workerForTaskSlot(t *Task, slot WorkerSlot) (*agent.Worker, err
 	worker.SetNoaEnabled(s.m.NoaCompactionEnabled)
 	worker.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
 	worker.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	agent.SetWebFetchConfig(s.m.ProxyAddr(), s.m.ProxyCACert())
 	worker.SetWebSearch(s.webSearchFor("worker"))
 	worker.SetConstraintInject(s.constraintInjectWorker)
 	bundle.pinnedWorkers[id] = worker

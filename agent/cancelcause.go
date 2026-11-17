@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // AbortCause names why an agent run's context was cancelled. Every cancellation
@@ -53,6 +54,10 @@ var (
 	AbortPausedRaceGuard = cause("paused_race_guard", "任务暂停期间拒绝启动新运行",
 		"任务处于暂停状态时，引擎拒绝发出新的执行 context，用于防止 claim 与暂停之间的竞态导致 Worker 继续启动；已领取的意图会退回 frontier")
 
+	AbortStoppedByParent = cause("stopped_by_parent", "上游 agent 结束了这个子会话",
+		"上游 agent 通过 stop_child 主动结束了本次子会话，通常是判定它已在原地打转或方向被证伪。"+
+			"已产生的事实、产物与共享观察全部保留；这不是失败，不需要重试同一个方向")
+
 	// Main Agent and standalone conversation contexts.
 	AbortChatStoppedByUser = cause("chat_stopped_by_user", "用户停止了本轮对话",
 		"用户点击了停止，主动中止本轮主 Agent 或会话 Agent 运行。已经产生的活动记录会保留，可以继续发送下一条消息")
@@ -67,6 +72,18 @@ var (
 	AbortRunHardTimeout = cause("run_hard_timeout", "单次运行的硬超时兜底已触发",
 		"单次运行超过软墙钟预算及额外宽限，说明模型请求或某个工具长时间没有返回，导致正常的回合边界收尾无法执行。请重点检查中断前最后一个未返回的工具调用")
 )
+
+// AbortDelegationBudget names the child run's own wall-clock deadline. Without a
+// named cause a WithTimeout-based cancellation surfaces as the generic
+// "上游 context 到达 deadline，但设置方没有通过 WithTimeoutCause 附加具名原因",
+// which reads like a provider fault and gives the operator nothing to act on.
+// Naming it makes the terminal message say "this child used up its own budget",
+// which is the truth and is actionable (raise run_seconds, or split the task).
+func AbortDelegationBudget(d time.Duration) *AbortCause {
+	return Causef("delegation_budget", "子会话用完了自己的运行预算",
+		"子会话以 %s 的墙钟预算运行到期，被强制打断并收尾；已产生的事实与产物保留。"+
+			"要么提高该 agent 的 run_seconds，要么把任务拆小后重派", d)
+}
 
 // AbortReason resolves the named cause attached to a cancelled run context.
 func AbortReason(ctx context.Context) (code, short, text string, ok bool) {

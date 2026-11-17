@@ -106,7 +106,7 @@ func TestSessionResumeProductionChat(t *testing.T) {
 				chat := NewChatAgent(provider, "resume-fixture", root, store, 128000)
 				chat.SetNonStreaming(func() bool { return mode == "non_streaming" })
 				activities := 0
-				answer, err := chat.Chat(t.Context(), "personal", sessionID, "继续先前任务", 3, 10*time.Second, false, func(db.Activity) { activities++ })
+				answer, _, err := chat.Chat(t.Context(), "personal", sessionID, "继续先前任务", 3, 10*time.Second, false, func(db.Activity) { activities++ })
 				if history == "new_session" {
 					if err != nil || answer != "resume fixture complete" || provider.calls.Load() != 2 || toolCalls.Load() != 1 {
 						t.Fatalf("fresh session answer=%q model=%d tool=%d err=%v", answer, provider.calls.Load(), toolCalls.Load(), err)

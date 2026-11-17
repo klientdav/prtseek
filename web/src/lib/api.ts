@@ -26,6 +26,7 @@ import type {
   CompanyScopeMutation,
   CompanyScopeRule,
   Conversation,
+  ConvFolder,
   ConvTokenSummary,
   CoverageAssetRefs,
   CoverageGraphData,
@@ -36,6 +37,7 @@ import type {
   Edge,
   EvidenceBodyPreview,
   ExplorationNodePage,
+  ModelHealth,
   ExplorationNodeQuery,
   Finding,
   FindingAssetTree,
@@ -948,6 +950,11 @@ export const api = {
       `/${scope}/${scopeId}/intelligence/${intelligenceId}/traffic/${encodeURIComponent(trafficId)}`,
     ),
   settings: () => get<Settings>(`/settings`),
+  // 一次真实调用，验证视觉/判断模型真的能用（配置存在但上游路由坏了时会失败）。
+  // Explicit POST: each call performs a real (billable) model request, so it must
+  // never fire on page load — only when the user asks for a connectivity check.
+  modelHealth: (targets: ("vision" | "advisor")[]) =>
+    post<Partial<Record<"vision" | "advisor", ModelHealth>>>(`/settings/model-health`, { targets }),
   basicAuthSettings: () => get<{ enabled: boolean; username: string; password_set: boolean }>("/settings/basic-auth"),
   setBasicAuthSettings: (settings: { enabled: boolean; username: string; password: string }) =>
     put<{ enabled: boolean; username: string; password_set: boolean }>("/settings/basic-auth", settings),
@@ -1079,11 +1086,9 @@ export const api = {
     profile_id?: number,
     streaming = true, // 用该配置真实的收发模式来测，别让"流式能通、非流式不通"漏到会话里
     session_header_key = "", // 非空=测试请求也带该自定义会话头（值为一次性 session id）
-    test_tools = false,
-    output: { max_tokens?: number; max_tokens_field?: string } = {},
   ) =>
     // reply = 模型实际回复(已截断);一个字都不回的配置后端直接判失败
-    post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string; tools_verified?: boolean }>("/llm/test", {
+    post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string }>("/llm/test", {
       provider,
       model,
       base_url,
@@ -1094,8 +1099,6 @@ export const api = {
       profile_id,
       streaming,
       session_header_key,
-      test_tools,
-      ...output,
     }),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
@@ -1148,6 +1151,35 @@ export const api = {
 
   // ---- conversations (chat page) ----
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
+  // ---- task folders (任务管理) ----
+  convFolders: (includeArchived = false) =>
+    get<{ folders: ConvFolder[] }>(`/conv-folders${includeArchived ? "?archived=1" : ""}`).then((r) => arr(r.folders)),
+  createConvFolder: (name: string, description = "") =>
+    post<ConvFolder>("/conv-folders", { name, description }),
+  updateConvFolder: (
+    id: number,
+    input: { name?: string; description?: string; clue_markdown?: string; pinned?: boolean },
+  ) => patch<ConvFolder>(`/conv-folders/${id}`, input),
+  deleteConvFolder: (id: number) => del<{ deleted: number }>(`/conv-folders/${id}`),
+  // Assign a conversation to a folder; folderId 0 unfiles it.
+  setConversationFolder: (folderId: number, conversationId: number) =>
+    post<{ ok: boolean }>(`/conv-folders/${folderId}/conversations`, { conversation_id: conversationId }),
+  unfileConversation: (conversationId: number) =>
+    post<{ ok: boolean }>(`/conv-folders/0/conversations`, { conversation_id: conversationId }),
+  // Upload one image for a folder's clue page; returns the Markdown to paste.
+  uploadClueImage: (folderId: number, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return fetch(`/api/conv-folders/${folderId}/assets`, {
+      method: "POST",
+      headers: auth.getToken() ? { Authorization: `Bearer ${auth.getToken()}` } : {},
+      body: form,
+    }).then(async (r) => {
+      const payload = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error((payload as { error?: string }).error || `上传失败 (${r.status})`);
+      return payload as { url: string; markdown: string; filename: string; size: number };
+    });
+  },
   createConversation: (agent_key = "triage", title = "", llm_profile_id?: number | null, reasoning_effort = "") =>
     post<Conversation>("/conversations", {
       agent_key,
@@ -1165,6 +1197,12 @@ export const api = {
   deleteConversation: (id: number) => del<{ deleted: number }>(`/conversations/${id}`),
   deleteConversations: (ids: number[]) =>
     post<{ items: { id: number; ok: boolean; error?: string }[] }>("/conversations/delete/batch", { ids }),
+  // Archive keeps the history and only hides the thread from the working list —
+  // the reversible counterpart of deleteConversations.
+  deleteConvFolders: (ids: number[]) =>
+    post<{ items: { id: number; ok: boolean; error?: string }[] }>("/conv-folders/delete/batch", { ids }),
+  archiveConversations: (ids: number[], archived = true) =>
+    post<{ items: { id: number; ok: boolean; error?: string }[] }>("/conversations/archive/batch", { ids, archived }),
   // Incremental tail: steps after `since` (id ASC) — live poll + post-send fetch.
   conversationMessages: (id: number, since = 0) =>
     get<{ items: Activity[]; cursor: number; running: boolean }>(`/conversations/${id}/messages?since=${since}`).then(

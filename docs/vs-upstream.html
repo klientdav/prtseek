@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Witch Chef vs 上游 · 解题能力对比</title>
+<style>
+  :root{
+    --blush:#f8e8ee; --rose:#e8c5d0; --lavender:#c9a0dc;
+    --iris:#9b72cf; --iris-deep:#7d55b3; --iris-veil:#f0e6f8;
+    --ink:#4a3550; --ink-soft:#8a7690; --paper:#fff;
+    --good:#2f9e6f; --warn:#c08a3e; --bad:#c94f76;
+    --shadow:0 6px 24px rgba(155,114,207,.16);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--blush);
+    background-image:radial-gradient(rgba(232,197,208,.55) .8px, transparent 1px);
+    background-size:4px 4px;
+    color:var(--ink);
+    font-family:"Nunito Variable","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;
+    font-size:15px; line-height:1.75;
+    padding:32px 20px 80px;
+  }
+  .wrap{max-width:1080px;margin:0 auto}
+  h1,h2,h3{font-family:"Quicksand Variable","PingFang SC",system-ui,sans-serif;margin:0}
+  .ribbon{
+    display:inline-flex;align-items:center;gap:10px;
+    height:44px;padding:0 34px;margin-bottom:8px;
+    background:var(--iris-deep);color:#fff;
+    font-size:20px;font-weight:700;letter-spacing:.04em;
+    clip-path:polygon(16px 0,100% 0,calc(100% - 16px) 50%,100% 100%,16px 100%,0 50%);
+    box-shadow:0 6px 18px rgba(155,114,207,.4);
+  }
+  h1{font-size:34px;font-weight:700;letter-spacing:.01em;margin-bottom:6px}
+  .sub{color:var(--ink-soft);font-size:14px;margin-bottom:34px}
+  .sub code{background:var(--iris-veil);padding:1px 6px;border-radius:6px;font-size:12.5px}
+
+  section{margin-bottom:56px}
+  .card{
+    position:relative;background:var(--paper);
+    border:1px solid rgba(155,114,207,.26);border-radius:16px;
+    box-shadow:var(--shadow);padding:26px 26px 22px;margin-top:16px;
+    overflow:hidden;
+  }
+  .card::before{
+    content:"";position:absolute;top:0;left:0;right:0;height:10px;pointer-events:none;
+    background-image:radial-gradient(circle at 8px 0, rgba(232,197,208,.75) 7.5px, transparent 8px);
+    background-size:16px 10px;background-repeat:repeat-x;
+  }
+  .card > *:first-child{margin-top:6px}
+  p{margin:10px 0}
+  .lead{font-size:15.5px;color:var(--ink);margin-bottom:4px}
+  .muted{color:var(--ink-soft);font-size:13.5px}
+  .muted b{color:var(--ink)}
+
+  /* 大结论条 */
+  .verdict{
+    background:linear-gradient(135deg,var(--iris-deep),var(--iris));
+    color:#fff;border-radius:16px;padding:26px 28px;margin-top:16px;
+    box-shadow:0 10px 32px rgba(125,85,179,.32);
+  }
+  .verdict .k{font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;opacity:.75;margin-bottom:8px}
+  .verdict .v{font-family:"Quicksand Variable",system-ui,sans-serif;font-size:26px;font-weight:700;line-height:1.35}
+  .verdict .d{font-size:14px;color:rgba(255,255,255,.88);margin-top:10px;line-height:1.7}
+
+  /* 对比场景：上游 vs 现在 */
+  .scenario{display:grid;grid-template-columns:1fr 1fr;gap:0;margin-top:18px;border-radius:14px;overflow:hidden;border:1px solid rgba(155,114,207,.22)}
+  .scenario > div{padding:20px 22px}
+  .scenario .up{background:rgba(232,197,208,.24)}
+  .scenario .us{background:var(--paper)}
+  .scenario .hdr{
+    display:flex;align-items:center;gap:8px;font-family:"Quicksand Variable",system-ui,sans-serif;
+    font-size:13px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-bottom:12px;
+  }
+  .scenario .up .hdr{color:var(--bad)}
+  .scenario .us .hdr{color:var(--good)}
+  .scenario ol{margin:0;padding-left:18px}
+  .scenario li{font-size:13px;line-height:1.7;margin:7px 0;color:var(--ink-soft)}
+  .scenario .us li{color:var(--ink)}
+  .scenario .us li b{color:var(--iris-deep)}
+
+  /* 门控链 */
+  .gates{display:grid;gap:10px;margin-top:6px;counter-reset:g}
+  .gate{
+    position:relative;display:grid;grid-template-columns:34px minmax(0,1fr) auto;
+    gap:14px;align-items:start;
+    background:var(--paper);border:1px solid rgba(155,114,207,.2);
+    border-radius:14px;padding:14px 16px;cursor:pointer;
+    transition:border-color .2s, box-shadow .2s, transform .2s;
+  }
+  .gate:hover{border-color:var(--iris);box-shadow:0 6px 20px rgba(155,114,207,.2);transform:translateX(2px)}
+  .gate[aria-expanded="true"]{border-color:var(--iris);box-shadow:0 6px 20px rgba(155,114,207,.2)}
+  .gate .idx{
+    counter-increment:g;
+    display:flex;align-items:center;justify-content:center;
+    width:28px;height:28px;border-radius:50%;
+    background:linear-gradient(135deg,var(--lavender),var(--iris));
+    color:#fff;font-family:"Quicksand Variable",system-ui,sans-serif;
+    font-size:13px;font-weight:700;flex:0 0 auto;
+  }
+  .gate .idx::before{content:counter(g)}
+  .gate .h{font-family:"Quicksand Variable",system-ui,sans-serif;font-size:15.5px;font-weight:700;line-height:1.4}
+  .gate .tag{
+    font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;
+    padding:2px 9px;border-radius:999px;white-space:nowrap;align-self:center;
+  }
+  .tag.new{background:rgba(47,158,111,.12);color:var(--good)}
+  .tag.up{background:var(--iris-veil);color:var(--iris-deep)}
+  .gate .body{grid-column:2 / -1;display:none;padding-top:8px;border-top:1px dashed rgba(155,114,207,.25);margin-top:8px}
+  .gate[aria-expanded="true"] .body{display:block}
+  .gate .body p{margin:6px 0;font-size:13.5px;line-height:1.7}
+  .gate .body .why{color:var(--ink-soft)}
+  .gate .body .why b{color:var(--bad);font-weight:700}
+  .gate .body .metric{
+    display:inline-block;margin-top:6px;padding:6px 12px;border-radius:8px;
+    background:rgba(201,79,118,.07);border-left:3px solid var(--bad);
+    font-size:12.5px;color:var(--ink)
+  }
+
+  /* 条形对比 */
+  .bars{display:grid;gap:18px;margin-top:8px}
+  .bar-row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:16px;align-items:center}
+  .bar-label{font-size:13.5px;font-weight:600;color:var(--ink)}
+  .bar-label span{display:block;font-size:11.5px;font-weight:400;color:var(--ink-soft)}
+  .bar-track{display:grid;gap:6px}
+  .bar{position:relative;height:22px;border-radius:999px;overflow:hidden;background:rgba(232,197,208,.4)}
+  .bar > i{position:absolute;top:0;left:0;bottom:0;border-radius:999px;width:0;transition:width 1s cubic-bezier(.2,.8,.2,1)}
+  .bar.up > i{background:linear-gradient(90deg,var(--rose),var(--lavender))}
+  .bar.us > i{background:linear-gradient(90deg,var(--lavender),var(--iris))}
+  .bar .t{
+    position:absolute;top:0;left:12px;height:22px;display:flex;align-items:center;
+    font-size:11.5px;font-weight:700;color:#fff;letter-spacing:.02em;
+    text-shadow:0 1px 2px rgba(74,53,80,.35);
+  }
+
+  /* 工具卡 */
+  .tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:14px}
+  .tool{
+    background:var(--paper);border:1px solid rgba(155,114,207,.2);border-radius:12px;
+    padding:13px 14px;transition:border-color .2s, box-shadow .2s;
+  }
+  .tool:hover{border-color:var(--iris);box-shadow:0 4px 14px rgba(155,114,207,.16)}
+  .tool .name{font-family:ui-monospace,"Cascadia Code",Consolas,monospace;font-size:12.5px;font-weight:700;color:var(--iris-deep)}
+  .tool .desc{font-size:12.5px;color:var(--ink-soft);margin-top:5px;line-height:1.6}
+  .tool.star{border-color:rgba(155,114,207,.45);background:linear-gradient(180deg,#fff, var(--iris-veil))}
+  .tool.star .name::after{content:" ★";color:var(--iris)}
+
+  /* 修复列表 */
+  .fixes{display:grid;gap:12px;margin-top:14px}
+  .fix{
+    display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;
+    background:var(--paper);border:1px solid rgba(155,114,207,.2);border-radius:12px;padding:14px 16px;
+  }
+  .fix .sev{
+    font-size:10.5px;font-weight:700;letter-spacing:.06em;padding:3px 10px;border-radius:999px;
+    align-self:start;white-space:nowrap;
+  }
+  .sev.fatal{background:rgba(201,79,118,.12);color:var(--bad)}
+  .sev.silent{background:rgba(192,138,62,.14);color:var(--warn)}
+  .sev.perf{background:rgba(47,158,111,.12);color:var(--good)}
+  .fix .t{font-weight:700;font-size:14px;margin-bottom:2px}
+  .fix .d{font-size:13px;color:var(--ink-soft);line-height:1.65}
+  .fix .d b{color:var(--ink)}
+  .fix .d .impact{
+    display:inline-block;margin-top:6px;padding:3px 10px;border-radius:6px;
+    background:var(--iris-veil);color:var(--iris-deep);font-size:11.5px;font-weight:700;
+  }
+
+  .note{
+    background:linear-gradient(180deg,#fff,var(--iris-veil));
+    border:1px solid rgba(155,114,207,.35);border-radius:16px;padding:22px 24px;margin-top:16px;
+  }
+  .note h3{font-size:16px;margin-bottom:8px;color:var(--iris-deep)}
+  .note ul{margin:8px 0 0;padding-left:20px}
+  .note li{margin:6px 0;font-size:13.5px;line-height:1.7}
+  .honest{border-left:4px solid var(--warn);background:rgba(192,138,62,.07);border-radius:0 12px 12px 0;padding:16px 20px;margin-top:18px}
+  .honest b{color:var(--warn)}
+
+  footer{margin-top:60px;text-align:center;color:var(--ink-soft);font-size:12.5px}
+  footer .rule{height:1px;background:linear-gradient(90deg,transparent,var(--rose),transparent);margin-bottom:18px}
+
+  @media(max-width:900px){
+    .tools{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .bar-row{grid-template-columns:1fr;gap:6px}
+    .scenario{grid-template-columns:1fr}
+  }
+  @media(max-width:600px){
+    body{padding:20px 14px 60px}
+    h1{font-size:26px}
+    .tools{grid-template-columns:1fr}
+    .gate{grid-template-columns:28px minmax(0,1fr)}
+    .gate .tag{grid-column:2;justify-self:start;margin-top:4px}
+    .verdict .v{font-size:21px}
+  }
+  @media(prefers-reduced-motion:reduce){
+    .bar > i{transition:none}
+    .gate{transition:none}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>解题能力：Witch Chef <span style="color:var(--ink-soft);font-weight:400">vs</span> 上游</h1>
+  <div class="sub">
+    对比基线：<code>origin/master</code> @ 2b5edfd ｜ 只统计影响"能不能做出来、能做多深"的改动
+  </div>
+
+  <!-- 核心结论 -->
+  <section style="margin-bottom:40px">
+    <div class="ribbon">00 · 一句话</div>
+    <div class="verdict">
+      <div class="k">结构性的变化只有一个</div>
+      <div class="v">上游把规则写在提示词里，希望模型遵守；<br>现在把规则做成了门——不遵守就过不去。</div>
+      <div class="d">
+        其余所有改动都是这条的推论：模型不会自觉拆题，所以有了 5 分钟闸门；
+        不会自觉看子 agent，所以有了巡看闸门；不会自觉用视觉模型，所以有了模态检查点。
+        上游的 guard 只有 197 行，是审计日志；现在是 24 文件、9 道闸门的调度层。
+      </div>
+    </div>
+  </section>
+
+  <!-- 场景对比 -->
+  <section>
+    <div class="ribbon">01 · 同一道题，两种走法</div>
+    <p class="lead">这是最直观的差别。假设一道 reverse 题，开局看不出难度。</p>
+    <div class="scenario">
+      <div class="up">
+        <div class="hdr">▸ 上游</div>
+        <ol>
+          <li>读题、跑 <code>file</code>、<code>strings</code>，开始逆</li>
+          <li>20 分钟后卡在某个校验函数上，继续换角度试</li>
+          <li>40 分钟后上下文被大段反编译输出填满，压缩开始丢历史</li>
+          <li>模型忘了 20 分钟前的发现，重新试一遍已有路线</li>
+          <li>最终因超时或上下文耗尽结束，没有输出</li>
+        </ol>
+        <p class="muted" style="margin-top:12px">全程没有任何机制介入。<b>是否拆题、是否看子 agent、是否换路径，全靠模型自己想起来。</b></p>
+      </div>
+      <div class="us">
+        <div class="hdr">▸ 现在</div>
+        <ol>
+          <li>读题、跑 <code>inspect_binary</code>（一次拿到 magic/熵/节表/字符串）</li>
+          <li><b>第 5 分钟</b>：闸门拦下下一次探索，要求拆成 2-4 个独立片段派出去</li>
+          <li>派出 3 个 solver；<b>10 分钟后</b>闸门要求先 <code>check_children</code> 看进展</li>
+          <li>发现一个在打转 → <code>stop_child</code> 停掉重派；<b>8 分钟时</b>判断模型被自动咨询一次</li>
+          <li>某条线拿到候选 flag → <code>verify_flag</code> 判 candidate → 继续验证</li>
+          <li>verified → 闸门立刻只放行汇报工具，不再浪费</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- 门控链 -->
+  <section>
+    <div class="ribbon">02 · 九道闸门</div>
+    <p class="lead">每次工具调用依次穿过。前 8 道上游完全没有。</p>
+    <p class="muted">点击任意一道，看它拦什么、为什么拦、背后的实测证据。</p>
+
+    <div class="gates" id="gates">
+      <div class="gate" role="button" tabindex="0" aria-expanded="false">
+        <div class="idx"></div>
+        <div class="h">巡看子 agent</div>
+        <div class="tag new">新增</div>
+        <div class="body">
+          <p><b>拦什么：</b>已经派出子任务、却超过一段时间没看过它们的父 agent，下一次探索调用被拦下，要求先调 <code>check_children</code>。</p>
+          <p class="why"><b>为什么：</b>派出去就不管是实测最常见的浪费——子 agent 在错路上烧完整个时间窗，而父 agent 还以为它在推进。</p>
+          <p class="why"><b>设计细节：</b>它排在第一道，因为后一道"重复劳动判定"要回答"这是不是子 agent 已经在做的事"——不看就答不了。</p>
+        </div>
+      </div>
+
+      <div class="gate" role="button" tabindex="0" aria-expanded="false">
+        <div class="idx"></div>
+        <div class="h">重复劳动的判定</div>
+        <div class="tag new">新增</div>
+        <div class="body">
+          <p><b>拦什么：</b>父 agent 在委派之后继续做与子 agent 同类的工作。</p>
+          <p class="why"><b>为什么：</b>委派之后父 agent 继续自己解，等于并行度归零，还多烧一份预算。</p>
+        </div>
+      </div>
+
+      <div class="gate" role="button" tabindex="0" aria-expanded="false">
+        <div class="idx"></div>
+        <div class="h">判断模型定时介入</div>
+        <div class="tag new">新增</div>
+        <div class="body">
+          <p><b>拦什么：</b>会话跑了 8 分钟以上却从未咨询过判断模型时，主动调用一次，把策略建议作为拦截消息注入。</p>
+          <p class="why"><b>为什么：</b>上游没有判断模型这个概念。</p>
+          <p class="metric">原有"停滞"闸门要求连续三次相同结果指纹——一个会改写命令的模型每次都能躲开。<b>实测整个安装历史里触发 0 次</b>，判断模型只通过手动工具被调过 4 次。时间是不会被措辞绕开的信号。</p>
+        </div>
+      </div>
+
+      <div class="gate" role="button" tabindex="0" aria-expanded="false">
+        <div class="idx"></div>
+        <div class="h">5 分钟难度升级</div>
+        <div class="tag new">新增</div>
+        <div class="body">
+          <p><b>拦什么：</b>单题超过 5 分钟，拦截下一次探索调用，要求把剩余工作拆成 2-4 个独立片段并行派出去。</p>
+          <p class="why"><b>为什么：</b>难度读不出来。标着 easy 的题可以是两小时的坑，标着 hard 的小题也可能十分钟结束。唯一可靠的证据是<b>已经花掉的时间</b>——能 5 分钟做完的题现在已经做完了。</p>
+          <p class="why"><b>边界：</b>最多提醒 3 次，每次间隔 4 分钟。拆不动单点题必须允许它做完。</p>
+        </div>
+      </div>
+
+      <div class="gate" role="button" tabindex="0" aria-expanded="false">
+        <div class="idx"></div>
+        <div class="h">解题即停</div>
+        <div class="tag new">新增</div>
+        <div class="body">
+          <p><b>拦什么：</b><code>verify_flag</code> 返回 verified 之后，只放行汇报类工具。</p>
+          <p class="why"><b>为什么：</b>拿到答案后继续探索是最纯粹的浪费。上游没有这个状态——因为它没有 verify_flag 这个三态工具。</p>
+        </div>
+      </div>
+
+      <div class="gate" role="button" tabindex="0" aria-expanded="false">
+        <div class="idx"></div>
+        <div class="h">模态检查点</div>
+        <div class="tag new">新增</div>
+        <div class="body">
+          <p><b>拦什么：</b>会话里已经出现图片/视频，但视觉模型从未被调用过——下一次探索被扣住，直到 <code>analyze_media</code> 跑过一次。</p>
+          <p class="why"><b>为什么：</b>"可用"不等于"会用"。</p>
+          <p class="metric">实测一个 solver 拿到 <b>29 张 PNG</b>，跑了 <code>ls</code>/<code>file</code>/<code>strings</code>，从头到尾没打开视觉模型。工具在列表里、提示词也写了，模型仍选了自己熟悉的路径。</p>
+        </div>
+      </div>
+
+      <div class="gate" role="button" tabindex="0" aria-expanded="false">
+        <div class="idx"></div>
+        <div class="h">OCR 前置拦</div>
+        <div class="tag new">新增</div>
+        <div class="body">
+          <p><b>拦什么：</b>视觉模型还没试过就直接上 tesseract / easyocr 的调用。</p>
+          <p class="why"><b>为什么：</b>OCR 是视觉模型不可用时的退路，不该是首选。</p>
+          <p class="why"><b>关键细节：</b>本地校验失败（路径为空这类）不算"尝试过"，只有真的发到 provider 才算——否则一个参数错误就能永久解锁 OCR 优先。</p>
+        </div>
+      </div>
+
+      <div class="gate" role="button" tabindex="0" aria-expanded="false">
+        <div class="idx"></div>
+        <div class="h">上下文压力</div>
+        <div class="tag new">新增</div>
+        <div class="body">
+          <p><b>拦什么：</b>同一类大产出（大段 dump、反编译列表）连续灌进主上下文时，后续同类调用被改写为"派给子 agent"。</p>
+          <p class="why"><b>为什么：</b>这是上下文爆炸的主因，也是长跑跑不完的头号原因。</p>
+          <p class="metric">早期版本按工具名拦，导致两次大输出之后连 <code>echo hi</code> 都被禁——产生了 <b>104 次错误里的 46 次</b>。现在按每一次调用判断。</p>
+        </div>
+      </div>
+
+      <div class="gate" role="button" tabindex="0" aria-expanded="false">
+        <div class="idx"></div>
+        <div class="h">停滞监视 + 判断模型联动</div>
+        <div class="tag up">上游有，已加强</div>
+        <div class="body">
+          <p><b>拦什么：</b>同一个动作反复产生零新增证据时拦下，并注入转向提示。</p>
+          <p class="why"><b>为什么：</b>上游已有基础版本。这里加了判断模型联动：停滞是"卡住"的硬信号，触发时把上下文交给判断模型给出方向建议，而不是只丢一句"换个方法"。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 委派 -->
+  <section>
+    <div class="ribbon">03 · 委派：从没有到有</div>
+    <div class="card">
+      <div class="bars">
+        <div class="bar-row">
+          <div class="bar-label">委派编排代码<span>server/agent_workflows.go</span></div>
+          <div class="bar-track">
+            <div class="bar up"><i data-w="23%"></i><span class="t">上游 168 行</span></div>
+            <div class="bar us"><i data-w="100%"></i><span class="t">现在 717 行</span></div>
+          </div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-label">delegate 相关代码<span>上游 grep 命中次数</span></div>
+          <div class="bar-track">
+            <div class="bar up"><i data-w="2%"></i><span class="t">上游 0 次</span></div>
+            <div class="bar us"><i data-w="100%"></i><span class="t">现在：完整实现</span></div>
+          </div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-label">CTF 系统提示词<span>agent/ctf.go</span></div>
+          <div class="bar-track">
+            <div class="bar up"><i data-w="28%"></i><span class="t">上游 46 行</span></div>
+            <div class="bar us"><i data-w="100%"></i><span class="t">现在 166 行</span></div>
+          </div>
+        </div>
+      </div>
+      <p class="muted" style="margin-top:20px">上游的 <code>agent_workflows.go</code> 里，<code>delegate_agent</code> 出现 <b>0 次</b>——它有角色分工，但没有运行时委派。</p>
+      <p class="muted">补上的部分：同角色往下自委派（深度上限 4 层、同层最多 3 个）、子任务独立时间预算（默认 40 分钟、上限 60）、结构化任务简报、委派树与活跃子会话计数。</p>
+      <p class="muted"><b>还修了一个让子 agent 白死的 bug：</b>子 agent 会继承父级的 <code>WithTimeout</code> deadline，而 Go 的 context deadline <b>只能缩短不能延长</b>。证据是同一分钟内有 11 个会话死亡、另一分钟 12 个——它们是被父级超时连带砍掉的，不是自己失败。</p>
+      <p class="muted"><b>子 agent 还需要能看自己的子 agent：</b>早期版本把同角色自委派完全禁掉了，实测 43 次委派里 0 次同角色。现在放开并加了深度/扇出上限。</p>
+    </div>
+  </section>
+
+  <!-- 工具 -->
+  <section>
+    <div class="ribbon">04 · CTF 专用工具：0 → 12</div>
+    <p class="lead">上游有 4 个角色提示，没有任何 CTF 专用工具。</p>
+    <div class="tools">
+      <div class="tool star"><div class="name">verify_flag</div><div class="desc">三态：verified / candidate / invalid。只有与已知 flag 完全匹配才算 verified。</div></div>
+      <div class="tool star"><div class="name">hypothesis_ledger</div><div class="desc">记录「动作→预期新增→实际新增」，连续 3 次零增量强制换路径。</div></div>
+      <div class="tool"><div class="name">analyze_media</div><div class="desc">图片/视频交给视觉模型读，替代硬啃 OCR。</div></div>
+      <div class="tool"><div class="name">inspect_binary</div><div class="desc">一次调用给出 magic/哈希/熵/架构/节表/前 40 条字符串。</div></div>
+      <div class="tool"><div class="name">run_python</div><div class="desc">写脚本+执行+回结果，一次调用代替三次往返。</div></div>
+      <div class="tool"><div class="name">decode_layers</div><div class="desc">常见编码一次试遍，不用逐个写脚本。</div></div>
+      <div class="tool"><div class="name">extract_archive</div><div class="desc">解包并列结构，替代 unzip -l + unzip + find 三轮。</div></div>
+      <div class="tool"><div class="name">http_probe</div><div class="desc">Web 题开局扫一遍，替代十几个手写 curl。</div></div>
+      <div class="tool"><div class="name">share_evidence</div><div class="desc">整棵委派树共享客观观察，各自下结论。</div></div>
+      <div class="tool"><div class="name">session_note</div><div class="desc">跨上下文压缩的便签：压缩会重写历史，便签不会。</div></div>
+      <div class="tool"><div class="name">write_clue</div><div class="desc">写给人看的解题记录，只记重要节点。</div></div>
+      <div class="tool"><div class="name">consult_advisor</div><div class="desc">主动求助判断模型，制定策略与路径。</div></div>
+    </div>
+    <div class="card" style="margin-top:18px">
+      <p class="lead">两个工具是设计上的分水岭</p>
+      <p class="muted"><b>verify_flag 的三态语义</b>堵住了一个真实事故：模型看到一个 flag 形状的字符串就当成拿到 flag，然后拿去交了三道题。上游没有这个工具，"看起来像"就是"是"。</p>
+      <p class="muted"><b>hypothesis_ledger</b> 把"别死磕"从建议变成了门槛——自评"这次可能有戏"不算增量，只有工具输出里真实出现的新证据才算。</p>
+      <p class="muted"><b>工具可发现性</b>是另一个坑：schema 不发、只留名字的延迟工具，模型根本想不起来去找。<code>write_clue</code> 在 <b>391 个会话里调用 0 次</b>，而 <code>share_evidence</code> 调了 942 次。同样的模式让 <code>analyze_media</code> 在一次安装历史里只被用过 4 次。现在这类决策点工具改成常驻。</p>
+    </div>
+  </section>
+
+  <!-- 稳定性 -->
+  <section>
+    <div class="ribbon">05 · 让长跑能跑完</div>
+    <p class="lead">做题能力的前提是运行不中途死。下面每一条都对应一个观察到的真实事故。</p>
+    <div class="fixes">
+      <div class="fix">
+        <div class="sev fatal">致命</div>
+        <div>
+          <div class="t">重试只认 4 个状态码</div>
+          <div class="d">上游把可重试 5xx 写死成 500/502/503/504。<b>520 不在列表里</b>——Cloudflare 抖一次，整轮运行直接判死。现在按区间判断整个 5xx。
+            <div class="impact">影响：一次网络抖动 = 一道题白做</div>
+          </div>
+        </div>
+      </div>
+      <div class="fix">
+        <div class="sev fatal">致命</div>
+        <div>
+          <div class="t">thinking 被当成已提交输出</div>
+          <div class="d">流式重试的提交边界算错了：模型刚吐出一句思考，CDN 断一下就被判定"已经产生输出，不能重试"，一个 8 轮 / 4 分钟的运行就此结束。思考不该算提交。
+            <div class="impact">影响：已跑 4 分钟的运行被一句思考作废</div>
+          </div>
+        </div>
+      </div>
+      <div class="fix">
+        <div class="sev silent">静默</div>
+        <div>
+          <div class="t">Cloudflare 整页 HTML 灌进上下文</div>
+          <div class="d">SDK 用 <code>fmt.Errorf("status %d: %s", ..., string(data))</code> 无上限拼接。一次 520 会把几十 KB 的 <code>&lt;html&gt;</code> 原样塞进错误信息和模型上下文。现在压成一行摘要。
+            <div class="impact">影响：一次报错吃掉几万 token 上下文</div>
+          </div>
+        </div>
+      </div>
+      <div class="fix">
+        <div class="sev silent">静默</div>
+        <div>
+          <div class="t">配了模型但从未被调用</div>
+          <div class="d">视觉/判断模型配置静默失效，几小时运行里零调用，任何地方都不报错。探针还发现过：切换模型后仍在显示旧模型的健康结果（缓存键只用了 kind，没带 profile id）。
+            <div class="impact">影响：视觉和判断能力等于没有</div>
+          </div>
+        </div>
+      </div>
+      <div class="fix">
+        <div class="sev silent">静默</div>
+        <div>
+          <div class="t">在 Windows 上跑的是 PowerShell</div>
+          <div class="d">上游直接使用 SDK 的 <code>DefaultTools()</code>，而工具名叫 Bash、实跑的却是 <code>powershell -Command</code>。大量 heredoc 和 <code>&lt;&lt;</code> 语法直接失败，还叠加 GBK 编码错误。现在解析出 Git Bash 的真实路径，保留 PowerShell 作为显式选项。
+            <div class="impact">影响：CTF 里大量脚本类解法直接不可用</div>
+          </div>
+        </div>
+      </div>
+      <div class="fix">
+        <div class="sev perf">深度</div>
+        <div>
+          <div class="t">缓存命中率 3% → 97-98%</div>
+          <div class="d">不是策略问题，是两处代码：<code>nowStr()</code> 用「年月日时分秒」做系统提示词，每秒变化，整个前缀每次请求都失效；以及单条 <b>70,132 字符</b>的 thinking block 被无限次重发，prompt 从 16k 撑到 58k。
+            <div class="impact">影响：同一道题能跑多深</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 结论 -->
+  <section>
+    <div class="ribbon">06 · 结论</div>
+    <div class="note">
+      <h3>哪些改动真的提升了做题能力</h3>
+      <ul>
+        <li><b>门控链</b>——把"应该拆题 / 应该看子 agent / 应该用视觉模型 / 拿到就停"从建议变成机械约束。这是最大的一项。</li>
+        <li><b>委派系统</b>——上游为零。并行能力是难题能不能在时间窗内做完的根基。</li>
+        <li><b>CTF 工具</b>——单步操作压缩（inspect_binary、run_python、decode_layers 等），减少往返轮次。</li>
+        <li><b>verify_flag 三态</b>——把"看起来像 flag"和"是 flag"分开，直接减少假交。</li>
+        <li><b>稳定性六条</b>——每一条都对应一个"本来能做出来、但运行中途死了"的场景。</li>
+        <li><b>缓存与上下文经济</b>——决定单题能跑多深，不是锦上添花。</li>
+      </ul>
+    </div>
+    <div class="honest">
+      <b>必须说清楚的两点。</b>
+      <p style="margin:8px 0 0">一，<b>这不是"上游很弱"。</b>上游有完整的渗透测试工作流——资产图、finding、报告、traffic 捕获、retest——这些基本原样保留，只是把重心从渗透平台转向 CTF 解题。它也有我们没有的东西，比如 <code>agent/compaction.go</code> 的冷节点摘要压缩，那是个比"保留最近 3 轮思考"更复杂的方案。</p>
+      <p style="margin:8px 0 0">二，<b>以上全部是代码层面的能力对比，没有跑过基准测试。</b>之前所有 TSecBench 数据都来自旧代码。这些改动叠在一起应该更强，但"应该"和"实测"是两回事。要有说服力的结论，需要拿新构建跑一次同样的题集，对比得分和耗时。</p>
+    </div>
+  </section>
+
+  <footer>
+    <div class="rule"></div>
+    Witch Chef · 解题能力对比 · 基于 worktree 静态分析
+  </footer>
+</div>
+
+<script>
+  const bars = document.querySelectorAll('.bar > i');
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      e.target.style.width = e.target.dataset.w || '0%';
+      io.unobserve(e.target);
+    }
+  }, { threshold: 0.2 });
+  bars.forEach((b) => io.observe(b));
+
+  document.querySelectorAll('.gate').forEach((g) => {
+    const toggle = () => {
+      const open = g.getAttribute('aria-expanded') === 'true';
+      g.setAttribute('aria-expanded', open ? 'false' : 'true');
+    };
+    g.addEventListener('click', toggle);
+    g.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); }
+    });
+  });
+</script>
+</body>
+</html>

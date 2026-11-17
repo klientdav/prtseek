@@ -656,7 +656,7 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
     <div ref={ref} className={styles.answerRow}>
       <div className={styles.messageLabel}>
         <span className={styles.liveDot} />
-        <span>prtseek / {step.is_error ? "执行反馈" : "RESULT"}</span>
+        <span>Witch Chef / {step.is_error ? "执行反馈" : "RESULT"}</span>
         <ActivityTime ts={step.ts} />
       </div>
       <div className={styles.answerBody + " " + (step.is_error ? "text-sm text-red-600 dark:text-red-400" : "")}>
@@ -703,9 +703,14 @@ function ExecView({
       .then(hideResearchEvidenceAnnotation),
     [fetchDetail, taskId],
   );
+  // groupSteps walks every activity step and allocates a fresh group tree each
+  // time. It ran on every render of the transcript — and the transcript re-renders
+  // once a second while a run is live (the run clock ticks). Memoizing it keeps the
+  // tick from re-grouping hundreds of steps sixty times a minute.
+  const groups = React.useMemo(() => groupSteps(visibleActivity, !!chat), [visibleActivity, chat]);
   return (
     <div className="flex flex-col">
-      {groupSteps(visibleActivity, !!chat).map((g) =>
+      {groups.map((g) =>
         g.type === "round" ? (
           <div key={"r" + g.key} className="my-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
             <span className="h-px flex-1 bg-border" />

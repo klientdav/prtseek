@@ -77,7 +77,7 @@ func TestPersonalReadOnlyChatCannotExecuteInjectedCalls(t *testing.T) {
 	ca.SetNonStreaming(func() bool { return true })
 	ctx, cancel := context.WithTimeout(WithPersonalReadOnly(t.Context()), 10*time.Second)
 	defer cancel()
-	if _, err := ca.Chat(ctx, "mainagent", "paused-fixture", "show existing progress", 3, 10*time.Second, true, nil); err != nil {
+	if _, _, err := ca.Chat(ctx, "mainagent", "paused-fixture", "show existing progress", 3, 10*time.Second, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if p.calls != 2 {

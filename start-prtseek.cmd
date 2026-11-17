@@ -1,6 +1,7 @@
 @echo off
-setlocal
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-prtseek.ps1" %*
-set "launchExit=%errorlevel%"
-if not "%launchExit%"=="0" pause
-endlocal & exit /b %launchExit%
+rem Compatibility shim: every entry point now runs start-local.cmd, which owns the
+rem port (8789/8790), kills stale instances, and builds on demand. Keeping a second
+rem implementation here is how this project ended up with a launcher on 18787 while
+rem the real service ran on 8789.
+call "%~dp0start-local.cmd" %*
+exit /b %errorlevel%

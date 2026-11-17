@@ -2,13 +2,16 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
+/* 少女漫画风的两支字体（自带，不走 Google Fonts：离线也能构建） */
+@import "@fontsource-variable/quicksand/index.css";
+@import "@fontsource-variable/nunito/index.css";
+
 /* Theme preset styles: these override CSS variables based on the selected data-theme-preset */
 
 @import "../styles/presets/brutalist.css";
 @import "../styles/presets/soft-pop.css";
 @import "../styles/presets/tangerine.css";
 @import "../styles/prtsseek.css";
-@import "../styles/prts-boot.css";
 @custom-variant dark (&:is(.dark *));
 @theme inline {
   --text-xs: 0.6875rem;

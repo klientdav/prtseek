@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +16,10 @@ import (
 )
 
 func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
+	// 隔离数据库：这个测试断言 TaskIDs 精确等于它自己创建的那个 task，而包级
+	// TestMain 让所有测试共享一个库 —— 并行跑时 CreateTaskSchedule 可能拿到别的
+	// 测试留下的 task_schedule_tasks 行，断言就会看到不属于自己的 id。
+	t.Setenv("prtseek_DB_PATH", filepath.Join(t.TempDir(), "remarks.db"))
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Fatalf("SQLite unavailable: %v", err)

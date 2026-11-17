@@ -101,7 +101,7 @@ func TestPersonalForegroundAndGoalRuntimeContract(t *testing.T) {
 	}
 	chat := NewChatAgent(provider, cfg.Model, t.TempDir(), nil, 10000)
 	chat.SetNonStreaming(func() bool { return true })
-	if _, err := chat.Chat(t.Context(), "personal", "foreground-fixture", "Inspect existing local results", 1, 10*time.Second, true, nil); err != nil {
+	if _, _, err := chat.Chat(t.Context(), "personal", "foreground-fixture", "Inspect existing local results", 1, 10*time.Second, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	tools, _ := request["tools"].([]any)

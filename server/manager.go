@@ -282,6 +282,18 @@ const (
 	// agent(planner/worker/主 agent/对话)由 noa 接管上下文压缩,取代内置 compaction。
 	// 每 run 读一次,切换只影响之后启动的 run。
 	settingNoaCompaction = "noa_compaction"
+	// 视觉模型（多模态）。存的是一个 LLM profile id：analyze_media 工具把图片/
+	// 视频帧发给该 profile 对应的模型。0/空 = 未配置（工具报明确错误）。
+	// 与主模型分开，因为大多数文本模型不支持图片输入、而视觉模型通常更贵更慢。
+	settingVisionProfile = "vision_profile_id"
+	// 判断模型（策略顾问）。存一个 LLM profile id：当一次运行被机械判定为「原地
+	// 打转」（假设账本连续零增量 / 进度闸门重复拦截）时，引擎把「已试过什么、确认了
+	// 什么、哪条死了」做成简报交给这个模型，让它给出下一步策略，再把策略注入回这次
+	// 运行。选强模型/贵模型，它只在卡住时被调用一次。0/空 = 未配置（回退通用建议）。
+	settingAdvisorProfile = "advisor_profile_id"
+	// settingToolBudget is the eager tool-schema token budget for CTF runs.
+	// 0/unset = deferral off (every schema sent). See agent/tool_defer.go.
+	settingToolBudget = "tool_schema_budget"
 	// defaultWebSearchBackend is used when web search is on but no backend was picked.
 	defaultWebSearchBackend = "ddgs"
 	// deepSeekWebSearchBackend borrows the active LLM profile instead of its own

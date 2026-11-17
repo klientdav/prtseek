@@ -107,6 +107,10 @@ type ToolSet struct {
 	// the planner having to spot it folded into the graph overview. Wired for the main
 	// agent + cross-task orchestration; nil elsewhere → falls back to the bare notify.
 	notifyHint func(texts []string)
+	// scopeChanged, if set, is called after add_task_scope mutates this task's
+	// scope rows so the host can re-point the traffic proxy's network-layer
+	// fence (安全底座②). Wired by the server; nil = no enforcement refresh.
+	scopeChanged func(taskID int64)
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
@@ -117,6 +121,10 @@ func (t *ToolSet) SetNotifyGoal(fn func([]string)) { t.notifyGoal = fn }
 // the main-agent chat and cross-task orchestration, so a runtime-added hint fires a
 // planner round announced by name instead of a bare wake.
 func (t *ToolSet) SetNotifyHint(fn func([]string)) { t.notifyHint = fn }
+
+// SetScopeChanged wires the scope-mutation callback (see ToolSet.scopeChanged). Set by
+// the server so add_task_scope re-points the traffic proxy's network-layer fence.
+func (t *ToolSet) SetScopeChanged(fn func(taskID int64)) { t.scopeChanged = fn }
 
 // SetResumeTask wires the task-revive callback (see ToolSet.resumeTask). Set only by
 // the main-agent chat, so runtime-added goals can pull a finished task back to running.

@@ -169,6 +169,7 @@ func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick fu
 	}
 	tsx.SetNotify(t.Notify)         // 通用唤醒（无专用回调的写操作走它；读工具为 no-op）
 	tsx.SetNotifyHint(t.NotifyHint) // add_hint → 记一条「人新增了 N 条战略提示：…」触发并唤醒 planner
+	tsx.SetScopeChanged(func(taskID int64) { s.refreshScopeMatcher(taskID) }) // add_task_scope → 代理网络围栏重指向
 	return pick(tsx).Call(ctx, inner, nil)
 }
 

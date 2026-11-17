@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -74,6 +75,9 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	}
 	lastTool := &runTrace{startedAt: time.Now()}
 	var lastUsage *llm.Usage
+	// prevUsage is the previous KindUsage snapshot, kept so the [cache] log can
+	// report this call's own delta rather than the session running total.
+	var prevUsage llm.Usage
 
 	var finalText string
 	var rerr error
@@ -122,6 +126,24 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			if ev.Usage != nil {
 				u := *ev.Usage
 				lastUsage = &u
+				// CACHE HIT MUST BE COMPUTED FROM THE PER-CALL DELTA, NOT FROM u.
+				//
+				// harness.KindUsage carries l.usage, which norma ACCUMULATES across
+				// turns (harness/query.go: l.usage.Add(...)). Logging cache/input
+				// straight off that value prints a running session AVERAGE, not the
+				// call's own hit rate — and because the denominator is a sum that
+				// only grows, it reads as a catastrophic 20% even when every recent
+				// call was 98%. That misreading cost an entire investigation: the
+				// "in=3,574,339" lines were the sum of a session's whole history.
+				//
+				// norma computes the same delta internally (turnUsage :=
+				// usageDelta(usageBefore, l.usage)); this mirrors it. InputTokens
+				// INCLUDES the cached portion on OpenAI-format endpoints, so the
+				// share is cached/input.
+				if di, dc, ok := cacheCallDelta(prevUsage, u); ok {
+					log.Printf("[cache] call in=%d cached=%d hit=%.1f%%", di, dc, float64(dc)/float64(di)*100)
+				}
+				prevUsage = u
 				rec(db.Activity{Kind: "usage",
 					InputTokens: &u.InputTokens, OutputTokens: &u.OutputTokens,
 					CacheReadTokens: &u.CacheReadTokens, CacheWriteTokens: &u.CacheWriteTokens})
@@ -157,6 +179,32 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	}
 	flush() // safety: any unflushed text if the stream ended without KindResult
 	return finalText, reason, rerr
+}
+
+// cacheCallDelta turns two cumulative usage snapshots into THIS call's input and
+// cached counts. ok=false when the snapshot did not advance (e.g. a replayed
+// frame), so callers skip the log line rather than printing a divide-by-zero.
+//
+// The clamp is deliberate: some gateways report a cached count that dips below
+// the previous snapshot when their accounting is inconsistent. A negative hit
+// rate in the log is worse than a zero, because it looks like a bug in us.
+func cacheCallDelta(prev, cur llm.Usage) (in, cached int, ok bool) {
+	in = cur.InputTokens - prev.InputTokens
+	if in <= 0 {
+		return 0, 0, false
+	}
+	cached = cur.CacheReadTokens - prev.CacheReadTokens
+	// Clamp both ends. Some gateways under-report (cached goes backwards) or
+	// over-report (cached exceeds the very input that is supposed to contain it,
+	// which is where the "hit > 100%" readings came from). A hit rate outside
+	// [0,100] in the log is always an accounting artifact, never information.
+	if cached < 0 {
+		cached = 0
+	}
+	if cached > in {
+		cached = in
+	}
+	return in, cached, true
 }
 
 func activityWithUsage(activity db.Activity, usage *llm.Usage) db.Activity {

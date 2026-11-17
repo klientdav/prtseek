@@ -146,9 +146,21 @@ func TestResearchRuntimeEvidenceAndRecovery(t *testing.T) {
 	if err := AttachResearchRuntime(t.Context(), &restored, "deepseek-flash", root, "继续研究"); err != nil {
 		t.Fatal(err)
 	}
-	prompt := strings.Join(restored.SystemPrompt, "\n")
-	if !strings.Contains(prompt, "本地夹具返回可读内容") || !strings.Contains(prompt, "复核另一身份响应") {
-		t.Fatal("restart lost persisted checkpoint")
+	// Recovery is a TOOL call, not a prompt injection.
+	//
+	// The checkpoint used to be spliced into the system prompt as a JSON snapshot.
+	// That made the prompt change on every tool call, which invalidated the
+	// provider's prefix cache from the very first byte (measured: 21% hit on the
+	// first request of a user turn vs 98% for follow-ups inside it). The same data
+	// is available on demand from research_recall, so the durable property to
+	// assert is "a fresh process can recall what the old one recorded".
+	recalled := researchInvoke(t, &restored, "research_recall", `{"limit":20}`)
+	if recalled.IsError {
+		t.Fatal(recalled.Flatten())
+	}
+	got := recalled.Flatten()
+	if !strings.Contains(got, "本地夹具返回可读内容") || !strings.Contains(got, "复核另一身份响应") {
+		t.Fatalf("restart lost persisted checkpoint (recall returned: %s)", got)
 	}
 	// Tools injected by NewSession after Attach still pass through PostToolUse.
 	raw, _ := json.Marshal("downloaded local fixture")
@@ -391,7 +403,7 @@ func TestResearchRuntimeProductionChat(t *testing.T) {
 	ca.SetNonStreaming(func() bool { return true })
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	if _, err := ca.Chat(ctx, "personal", "fixture-research", "核对本地 API 响应证据", 3, 15*time.Second, false, nil); err != nil {
+	if _, _, err := ca.Chat(ctx, "personal", "fixture-research", "核对本地 API 响应证据", 3, 15*time.Second, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	memory, err := NewResearchMemory(filepath.Join(root, "sessions", "fixture-research"))

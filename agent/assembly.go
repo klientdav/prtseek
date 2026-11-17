@@ -90,6 +90,11 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 // last, so it covers every tool the agent can reach: domain, SDK, MCP and skill.
 func guardPanic(t actool.CoreTool) actool.CoreTool { return &guardedTool{CoreTool: t} }
 
+// GuardTool is guardPanic for tools appended AFTER AugmentTools (session-level
+// code tools such as analyze_media, host-supplied delegation tools). Hosts and
+// the chat runner use it so every tool the model can reach is panic-guarded.
+func GuardTool(t actool.CoreTool) actool.CoreTool { return guardPanic(t) }
+
 type guardedTool struct{ actool.CoreTool }
 
 func (g *guardedTool) AcceptsRawInput() bool {

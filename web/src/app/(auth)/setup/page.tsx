@@ -67,7 +67,7 @@ export default function SetupPage() {
         <p className="text-sm leading-relaxed text-muted-foreground">
           {unavailable
             ? "后端或数据库暂时不可用。为避免覆盖实例上已有的密码，初始化入口已临时关闭——请恢复服务后重试。"
-            : "首次使用 prtseek，请为账户设置一个登录密码（至少 8 位）"}
+            : "首次使用 Witch Chef，请为账户设置一个登录密码（至少 8 位）"}
         </p>
       </div>
       {unavailable ? (

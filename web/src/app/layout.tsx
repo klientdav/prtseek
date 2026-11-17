@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 
 import type { Metadata } from "next";
 
-import { PrtsBoot } from "@/components/prts-boot";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { APP_CONFIG } from "@/config/app-config";
@@ -46,7 +45,6 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
             navbarStyle={navbar_style}
             font={font}
           >
-            <PrtsBoot />
             {children}
             <Toaster />
           </PreferencesStoreProvider>

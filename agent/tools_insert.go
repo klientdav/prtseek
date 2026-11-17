@@ -486,6 +486,9 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			if len(errs) > 0 {
 				out["errors"] = errs
 			}
+			if t.scopeChanged != nil && len(added) > 0 {
+				t.scopeChanged(t.taskID)
+			}
 			return jsonResult(out)
 		},
 	)
@@ -655,6 +658,13 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// list_findings 保留：报漏洞前先查本任务已确认漏洞，避免重复上报同一漏洞。
 		t.listFindings(),
 		t.addFinding(), t.recordFact(), t.recordIntelligence(),
+		// verify_flag：flag 候选显式校验（格式+已知flag比对+禁止变体枚举），
+		// prove_goal flag 目标前必须过它；非 CTF 任务不用即不存在。
+		t.verifyFlag(),
+		// analyze_media：图片/视频走视觉模型。未配置时工具报错，不干扰其他任务。
+		t.analyzeMedia(),
+		// hypothesis_ledger：机械式止损，连续零增量强制换路径。
+		t.hypothesisLedger(),
 		// asset management (handlers guard nil store internally)。
 		// add_company_scope 不给 worker：定义企业资产范围属规划/主控/Auto 的职责，worker 只执行探索。
 		t.insertAssets(), t.listAssets(),

@@ -4,12 +4,16 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/advisor"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -23,36 +27,140 @@ import (
 // LS/Glob/Grep) plus whatever skills/MCP the key is made visible; NO pentest
 // graph/task context is injected (that stays exclusive to MainAgent).
 type ChatAgent struct {
-	prov            llm.Provider
-	model           string
-	workDir         string
-	tx              *transcript.Store
-	window          int
-	proxyAddr       string
-	proxyCACert     string
-	webSearch       WebSearchOpts
-	guard           *guard.Guard // optional; nil disables intercept hooks for chat
-	nonStreamingFn  func() bool  // resolver: use non-streaming (Complete) path? (nil = streaming)
-	noaEnabledFn    func() bool  // resolver: use experimental noa compaction? (nil = off)
-	maxTokensFn     func() int   // resolver: per-reply output cap (nil/0 = send no cap)
-	extraToolsFn    func(context.Context, string) []actool.CoreTool
-	completionCheck func() string
+	prov           llm.Provider
+	model          string
+	workDir        string
+	tx             *transcript.Store
+	window         int
+	proxyAddr      string
+	proxyCACert    string
+	webSearch      WebSearchOpts
+	guard          *guard.Guard // optional; nil disables intercept hooks for chat
+	nonStreamingFn func() bool  // resolver: use non-streaming (Complete) path? (nil = streaming)
+	noaEnabledFn   func() bool  // resolver: use experimental noa compaction? (nil = off)
+	maxTokensFn    func() int   // resolver: per-reply output cap (nil/0 = send no cap)
+	extraToolsFn   func(context.Context, string) []actool.CoreTool
+	// toolBudgetFn supplies the eager tool-schema token budget for CTF runs
+	// (0 = no deferral). Read per run so the setting takes effect without a rebuild.
+	toolBudgetFn func() int
+	// lessonsFn, when set, supplies prior-task lessons for the triage system
+	// prompt (安全底座④). Empty string renders nothing extra.
+	lessonsFn func(agentKey string) string
+	// lessons freezes the rendered block PER CONVERSATION. Shared by pointer so a
+	// WithExtraTools copy keeps using the same freezer — see lessonFreezer.
+	lessons *lessonFreezer
 }
 
-func (c *ChatAgent) WithCompletionCheck(check func() string) *ChatAgent {
-	copy := *c
-	copy.completionCheck = check
-	return &copy
+// lessonFreezer memoizes the rendered lessons block per conversation.
+//
+// WHY THIS EXISTS. The block was re-queried on every send and spliced into the
+// MIDDLE of the system prompt. Any parallel task calling save_lesson therefore
+// changed it, and since prompt caches match a byte PREFIX, every running
+// triage/command/solver session lost its ENTIRE cached prefix on its next
+// request — not just the lessons section. Measured 2026-11-15: requests whose
+// input had grown (pure append, no rewrite) still came back with a cached count
+// equal to the static header alone.
+//
+// WHY THE GRANULARITY IS THE CONVERSATION, NOT THE AGENT. A ChatAgent is not
+// per-conversation: server.chatAgent is built once at startup and serves every
+// conversation ("one ChatAgent serves many agent keys"), and each turn even runs
+// on a fresh WithExtraTools copy. Memoizing on the instance would therefore have
+// frozen the block at process start (lessons never refresh) while ALSO being
+// discarded every turn by the copy. Keying on sessionID gives the intended
+// semantics: stable for the life of a conversation, and the next conversation
+// sees lessons saved since.
+//
+// Sharing a *lessonFreezer across copies is also what keeps this safe: copies
+// share both the map and the mutex. Memoizing on a mutex-guarded struct field
+// would have been two locks over one map.
+type lessonFreezer struct {
+	mu   sync.Mutex
+	memo map[string]string
+}
+
+// lessonFreezerMaxEntries bounds the memo. Entries are never removed explicitly —
+// a conversation simply stops being asked about once it ends — so without a cap a
+// long-lived process would accumulate one ~1KB block per (conversation, role)
+// forever. A few hundred conversations per day over weeks is thousands of entries.
+//
+// On overflow the whole memo is dropped rather than evicting one key. That is the
+// cheap correct choice here: every survivor would be re-rendered on its next turn
+// anyway, a re-render costs one SQLite read, and wholesale eviction cannot leak a
+// stale block. It also avoids needing LRU bookkeeping on the hot path.
+const lessonFreezerMaxEntries = 512
+
+// lessonBlock returns the block for (session, agentKey), rendering it on first
+// use and reusing it thereafter. A nil freezer renders fresh every time.
+func (f *lessonFreezer) block(sessionID, agentKey string, render func() string) string {
+	if f == nil {
+		return render()
+	}
+	key := sessionID + "/" + agentKey
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if v, ok := f.memo[key]; ok {
+		return v
+	}
+	v := render()
+	if f.memo == nil || len(f.memo) >= lessonFreezerMaxEntries {
+		// Dropping everything is a one-line policy that cannot go stale; see the
+		// constant's comment for why it beats evicting a single entry.
+		f.memo = make(map[string]string, lessonFreezerMaxEntries)
+	}
+	f.memo[key] = v
+	return v
 }
 
 func (c *ChatAgent) WithExtraTools(fn func(context.Context, string) []actool.CoreTool) *ChatAgent {
-	copy := *c
+	copy := *c // the only shared state is *lessonFreezer, a pointer — no lock is copied
 	copy.extraToolsFn = fn
+	// Defensive only. NewChatAgent always installs a freezer, so this branch is
+	// unreachable from production code; it exists so a zero-value ChatAgent (tests,
+	// future constructors) cannot nil-deref on the lessons path. Note it gives the
+	// COPY a private freezer and does not touch the original — a nil original means
+	// each copy freezes independently, which degrades to "re-query every turn"
+	// rather than breaking. Writing back to c would need its own lock for no gain.
+	if copy.lessons == nil {
+		copy.lessons = &lessonFreezer{}
+	}
 	return &copy
 }
 
+// SetLessonsFn wires the prior-lessons supplier for the triage system prompt
+// (安全底座④). nil = no injection (lessons still reachable via list_lessons).
+func (c *ChatAgent) SetLessonsFn(fn func(agentKey string) string) { c.lessonsFn = fn }
+
+// SetToolBudget wires the eager tool-schema token budget for CTF runs.
+// nil or a resolver returning 0 disables deferral (all schemas sent).
+func (c *ChatAgent) SetToolBudget(fn func() int) { c.toolBudgetFn = fn }
+
+func (c *ChatAgent) toolBudget() int {
+	if c.toolBudgetFn == nil {
+		return 0
+	}
+	return c.toolBudgetFn()
+}
+
+// lessonsBlock resolves the injected lessons text for one agent key: only the
+// default CTF triage/command/solver roles get it, and only when wired.
+//
+// sessionID scopes the freeze — see lessonFreezer for why it is the conversation
+// and not the agent instance.
+func (c *ChatAgent) lessonsBlock(sessionID, agentKey string) string {
+	fn := c.lessonsFn
+	if fn == nil {
+		return ""
+	}
+	switch agentKey {
+	case "triage", "command", "solver":
+	default:
+		return ""
+	}
+	return c.lessons.block(sessionID, agentKey, func() string { return fn(agentKey) })
+}
+
 func NewChatAgent(prov llm.Provider, model, workDir string, tx *transcript.Store, window int) *ChatAgent {
-	return &ChatAgent{prov: prov, model: model, workDir: workDir, tx: tx, window: window}
+	return &ChatAgent{prov: prov, model: model, workDir: workDir, tx: tx, window: window, lessons: &lessonFreezer{}}
 }
 
 // SetNonStreaming wires a resolver deciding whether chat runs use the
@@ -92,22 +200,31 @@ func (c *ChatAgent) SetGuard(g *guard.Guard) { c.guard = g }
 // agent's system prompt. Mirrors artifactSpec but without pentest-specific
 // wording ("payload", "抓响应体") that would be odd in a general assistant.
 func chatWorkDirSpec(workDir string) string {
-	return "\n\n**文件输出规约**：需要写文件时，一律写到工作目录 " + workDir + "（这是默认 CWD，相对路径即落在这里，也可用该绝对路径）——不要写 /tmp 或其他绝对路径。"
+	return "\n\n**文件输出规约**：需要写文件时，一律写到工作目录 " + workDir + "（这是默认 CWD，相对路径即落在这里，也可用该绝对路径）——不要写 /tmp 或其他绝对路径。" +
+		"\n**路径一律加双引号**：文件名常带空格和括号（浏览器下载的附件尤其如此）。写进 Bash/PowerShell 命令时，整条路径必须用双引号包住——不加引号时 PowerShell 把括号当子表达式、Bash 在空格处断开，命令会失败在文件名上而不是题目上。引擎会兜底补引号，但你自己写对能省一轮。"
 }
 
 // chatSystem renders the DB-managed prompt body for agentKey. Custom agents have
 // no per-key in-code default, so DefaultAssistantPrompt is the render fallback.
-func chatSystem(agentKey, dataDir, workDir string) string {
+// lessonsBlock, when non-empty, carries prior-task lessons injected into triage
+// (安全底座④); the host builds it from the challenge type once known — before
+// that, triage calls list_lessons itself.
+func chatSystem(agentKey, dataDir, workDir string, lessonsBlock ...string) string {
 	prompt := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
 	if agentKey == "triage" {
-		prompt += "\n\n协作约定：材料足够且几步可解决时直接 delegate_agent 给 solver；需要多个互补方向时再交给 command。缺少题目或附件时明确缺口，不能只用文字声称已经分工。"
+		prompt += "\n\n协作约定：材料足够时应调用 delegate_agent 将结构化材料清单交给 command；缺少题面时按附件反推，不能只用文字声称已经分工。" +
+			"\n混合题（Web+Pwn、Reverse+Crypto、Misc+渗透链）判定题型时**同时列出全部子题型与各自入口**（如『Web找转发接口 + 内网C++解码服务』），不要只报主题型——command 依赖这个清单拆接力段。" +
+			"\n派发给 command 时给**你实测到的客观事实**（文件清单、大小、魔数、返回值），不要给你的判断。判断会让 command 变成给你的猜测背书。"
 	}
 	if agentKey == "command" {
-		prompt += "\n\n协作约定：按复杂度使用 delegate_agents 启动 1 至 6 个互补 solver；简单题只需一个。此工具立即返回编号，使用 wait_agents 等待任一结果，及时利用突破口、用 cancel_agent 停止无价值分支，并收取取消后的结果。每项任务写清材料、目标、边界、产物和验收标准。最多同时8个、单轮总计24个子任务、深度4层，整轮共享200次模型调用；不要为用满并行度而重复分工。收敛后按需要交给 writeup。"
-	}
-	if agentKey == "triage" || agentKey == "command" || agentKey == "solver" || agentKey == "writeup" {
+		prompt += "\n\n协作约定：delegate_agents 派发跨题型接力段时，前段 Solver 的产物（协议格式、算法常量、泄漏地址、可达服务清单、chain_state.json）必须以路径+关键值写进后段任务书，禁止后段从零重推；长链题读工作目录 chain_state.json 从断点续派。" +
+			"\n\n" + CTFEvidencePriority + "\n\n" + ctfRoleMethod(agentKey)
+	} else if agentKey == "triage" || agentKey == "solver" || agentKey == "writeup" {
 		prompt += "\n\n" + CTFEvidencePriority + "\n\n" + ctfRoleMethod(agentKey)
-		prompt += "\n\n交付前调用 report_outcome：明确验收条件、目标状态（unverified/partial/blocked/verified）、结论、证据编号及产物相对路径。verified 必须说明实际验证方法并引用成功工具证据；候选 flag 或只有推断时只能用 partial/unverified。引用子任务证据时携带真实 conversation_id。运行正常结束不代表目标已达成。"
+	}
+	prompt += sharedEvidenceSpec(agentKey)
+	for _, extra := range lessonsBlock {
+		prompt += extra
 	}
 	return prompt + chatWorkDirSpec(workDir)
 }
@@ -117,6 +234,82 @@ func chatTodos(ctf bool) *actool.TodoStore {
 		return nil
 	}
 	return actool.NewTodoStore()
+}
+
+// CTFSessionTools returns the per-conversation CTF tools for one agent key.
+//
+// These MUST be appended AFTER AugmentTools, not into its base list.
+// AugmentTools runs ToolResolve, which drops any tool that has a row in the
+// tools table but is not bound to the current agent. analyze_media,
+// hypothesis_ledger and verify_flag DO have seed rows (bound to "worker", the
+// pentest executor), so putting them in the base list meant the four CTF roles
+// were handed a silently stripped tool list — the prompts told the model to call
+// analyze_media and the tool was not there, which is why it fell back to OCR.
+// Appending after the filter puts them under code control only.
+//
+// Exported so the delegation path and tests build the same list.
+func CTFSessionTools(agentKey string) []actool.CoreTool {
+	if ctfRoleMethod(agentKey) == "" {
+		return nil // only the four CTF roles carry these
+	}
+	var out []actool.CoreTool
+	// 跨任务经验库（安全底座④）：triage 起手查、writeup 收尾存；其余角色亦可查。
+	if lessonsEnabled() {
+		out = append(out, tNewToolSetLessons()...)
+	}
+	// verify_flag：flag 候选显式校验，防「看到 flag 形状的字符串就当拿到 flag」。
+	if agentKey != "triage" {
+		out = append(out, tNewFlagVerifier())
+	}
+	// analyze_media：图片/视频交给视觉模型读。这是模态缺口的唯一正解，且
+	// guard 的模态守门会拦掉「没用过视觉模型就上 OCR」的调用，所以它必须在。
+	if visionEnabled() {
+		out = append(out, tNewAnalyzeMedia())
+	}
+	// hypothesis_ledger：机械式止损，连续零增量达阈值强制换路径。
+	out = append(out, tNewHypothesisLedger())
+	// share_evidence / read_shared_evidence：整棵树共享客观观察，但各自下结论。
+	out = append(out, tNewShareEvidence(), tNewReadSharedEvidence())
+	// write_clue：把「发现了什么」追加到任务线索区，供人阅读。与 share_evidence
+	// 分工不同——后者只收可复查的客观观察给 agent 用，前者是给人看的解题记录。
+	if clueEnabled() {
+		out = append(out, tNewWriteClue())
+	}
+	// session_note：跨上下文压缩的便签。线索区是给人的叙事，这个是给 agent 自己的
+	// 短时记忆——压缩会把历史重写掉，写进便签的事实不会。
+	out = append(out, tNewSessionNote())
+	// inspect_binary：一次调用回答「这是什么文件」。Reverse/Pwn/Forensics/Misc 的
+	// 第一步都是识别未知附件，而它返回的是压缩摘要而不是四份原始 dump。
+	out = append(out, tNewInspectBinary())
+	// run_python：写脚本 + 执行 + 回结果，一次调用代替三次往返。CTF 里 crypto/
+	// reverse/misc 大量是「写个 solve.py 跑一下」。
+	out = append(out, tNewRunPython())
+	// decode_layers：把常见编码一次试遍，别一个个写脚本试。
+	out = append(out, tNewDecodeLayers())
+	// extract_archive：解包并列结构，替代 unzip -l + unzip + find 三轮。
+	out = append(out, tNewExtractArchive())
+	// http_probe：Web 题开局扫一遍，替代十几个手写 curl。
+	out = append(out, tNewHTTPProbe())
+	// consult_advisor：主动求助判断模型。自动触发只在机械停滞时发生，而「需要
+	// 判断 / 两个假设冲突 / 下一步不明确」是模型自己知道、引擎看不出来的情况。
+	// 与自动触发共享同一份预算与冷却，所以它不能用来刷调用。
+	if advisor.Enabled() {
+		out = append(out, NewConsultAdvisorTool())
+	}
+	return out
+}
+
+// sharedEvidenceSpec is appended to every CTF role so each agent knows the board
+// exists and what belongs on it. This is prose only — the enforcement lives in
+// the share_evidence handler, which rejects verdict-shaped claims.
+func sharedEvidenceSpec(agentKey string) string {
+	if ctfRoleMethod(agentKey) == "" || !evidenceEnabled() {
+		return ""
+	}
+	return "\n\n**共享信息板（全树可见）**：开工先用 `read_shared_evidence` 看这条题目的其他 agent 已经核实了什么，别重推。" +
+		"\n你亲自测到的客观事实（字节、哈希、版本号、偏移、返回体、画面描述）用 `share_evidence` 写回去，附复查方式（绝对路径/完整命令/具体值）。" +
+		"\n**只写观察，不写结论**：\"p.bin 以 4F5E12A0 开头\" 是观察；\"这是 UE 题\" 是结论。写结论会让下游变成给你的猜测背书，" +
+		"而写观察能让它独立推导——它的分歧对整棵树都是信息。工具会拒收无数据、无复查方式的内容。"
 }
 
 // chatVars carries the runtime variables a custom agent's prompt may reference.
@@ -134,7 +327,7 @@ type chatVars struct{ DataDir, Now string }
 // but each agent decides on/off). emit receives each execution step (thinking /
 // tool_use / tool_result / text / result), tagged with the agent key as the
 // worker lane.
-func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity)) (string, error) {
+func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity)) (string, harness.TerminalReason, error) {
 	persistentGoal := agentKey == "personal" && PersonalPersistentGoal(message)
 	if persistentGoal {
 		// The user explicitly requested a persistent foreground goal. Keep the
@@ -158,22 +351,63 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// visible skills/MCP and lets the DB tools table filter/override. DefaultTools
 	// have no tools-table rows, so they always pass through.
 	ctf := ctfRoleMethod(agentKey) != ""
-	base := actool.DefaultTools()
+	base := HostDefaultTools()
 	if ctf {
 		// Delegation, not SDK background tasks, owns CTF parallelism. Sleep and
 		// TodoWrite add competing control paths without helping solve a challenge.
 		base = defaultToolsExcept("Sleep")
 	}
 	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID})
+	// Run brief: what this run is trying to do, who it is, and which session key
+	// its advisor consults are charged to. The judgement-model consult reads these
+	// (agent/advisor_brief.go) so its dossier describes THIS run rather than a
+	// generic "you are stuck".
+	ctx = intercept.WithRunBrief(ctx, firstLine(message, 600), agentKey, sessionID)
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
+	// WebFetch 用自有实现（GBK 解码 / 浏览器 UA / 不走系统代理 / 可读错误）替换
+	// SDK 版本；EnableWebFetch 置 false 以免注入两份同名工具。
+	tools = append(tools, NewWebFetchTool())
+	if ctf {
+		for _, t := range CTFSessionTools(agentKey) {
+			tools = append(tools, GuardTool(t))
+		}
+	}
 	if c.extraToolsFn != nil {
-		tools = append(tools, c.extraToolsFn(ctx, agentKey)...)
+		for _, t := range c.extraToolsFn(ctx, agentKey) {
+			tools = append(tools, GuardTool(t))
+		}
+	}
+	// 工具瘦身（架构层）：CTF 角色只保留真正需要的工具。
+	//
+	//  - 删掉与 Bash 重复的包装工具（LS/Glob/Grep）和用不上的 MultiEdit。实测 Grep
+	//    一个 schema 就占 614 token（整个工具预算的 19%），而 `rg` 在 Bash 里一样能用。
+	//  - 剩下的工具里，再按预算把不常用的挪进延迟表：schema 不发，只留名字。
+	var dropped map[string]string
+	if ctf {
+		tools, dropped = dropCtfTools(tools)
+		if names := ctfDeferredNames(agentKey, tools, c.toolBudget()); len(names) > 0 {
+			def.Deferred = append(def.Deferred, names...)
+			if def.Unlock != nil {
+				def.Unlock.Add(names...)
+			}
+		}
 	}
 
-	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir)+responseLanguageBlock(ctx), def)
+	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir, c.lessonsBlock(sessionID, agentKey))+droppedToolsNote(dropped)+responseLanguageBlock(ctx), def)
+	// 静态开销（系统提示 + 工具 schema）每次请求都发送，但 norma 的压缩器只统计
+	// messages，看不见这部分。不把它从窗口里扣掉，压缩器会以为窗口还很空，run 直接
+	// 撞穿真实上限——这是「上下文一下子满了」的根因。
+	staticOverhead := StaticOverheadTokens(strings.Join(system, "\n\n"), tools)
+	compactionWindow := effectiveWindowForCompaction(c.window, staticOverhead)
+	ctx = WithContextBudget(ctx, ContextBudget{
+		ModelWindow:    c.window,
+		StaticOverhead: staticOverhead,
+		Effective:      compactionWindow,
+		Categories:     BuildContextCategories(strings.Join(system, "\n\n"), tools, nil),
+	})
 	opts := agentcore.Options{
-		Provider:               budgetProvider(ctx, c.prov),
+		Provider:               c.prov,
 		SystemPrompt:           system,
 		DynamicBoundary:        boundary,
 		Tools:                  tools,
@@ -181,7 +415,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		UnlockSet:              def.Unlock,
 		PermissionMode:         permission.ModeBypass,
 		DisableBackgroundTasks: agentKey == "personal" || ctf,
-		EnableWebFetch:         true, // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
+		EnableWebFetch:         false, // SDK 版已弃用：改用 agent.NewWebFetchTool()（见 webfetch.go）
 		WebFetchProxy:          c.proxyAddr,
 		WebFetchCACert:         c.proxyCACert,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
@@ -198,11 +432,15 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		WorkingDir:            sessionWorkDir,
 		MaxTurns:              maxTurns,
 		MaxDuration:           maxDuration,
-		Compaction:            compactionConfig(c.window),
+		Compaction:            compactionConfig(compactionWindow),
 		Todos:                 chatTodos(ctf),
 		// large tool output spills to cmd-output/ under the session dir.
-		// 截断上限用 SDK 默认(tool.Capture 的 30000 字符)。
-		ToolOutputDir: filepath.Join(sessionWorkDir, "cmd-output"),
+		// 上限按角色收紧：CTF 场景里最占上下文的就是工具输出（strings/hexdump/
+		// 试运行日志），SDK 默认 30000 字符 ≈ 7.5k token，一次就吃掉 128k 窗口的 6%。
+		// 收到 10000 字符（≈2.5k token），超出的仍然落盘、模型拿路径指针，需要时
+		// 再 grep —— 这比让它们堆进上下文便宜得多。
+		ToolOutputDir:      filepath.Join(sessionWorkDir, "cmd-output"),
+		MaxToolOutputChars: toolOutputCap(ctf),
 		// 命中预算(步数)→ SDK 跑收尾:输出一句总结。Prompt 与收尾轮数按本 agent key 后台可编辑
 		// (自定义 agent 各自一份;留空/0 用通用默认:10 轮)。
 		Settlement:   wrapupSettlement(agentKey, nil),
@@ -213,6 +451,10 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		opts.SystemPrompt = append(opts.SystemPrompt, "本轮用户明确要求持续推进目标。不要因尝试过几个方向、写出阶段总结或保存检查点就结束；继续依据新证据探索。只有取得可验证结果、用户中止，或明确说明环境/授权/可行路线的实际阻塞时才给最终答复。")
 	}
 	if c.guard != nil {
+		// Pin the difficulty clock at the START of this run. The gate measures
+		// wall-clock time on one challenge; without this it would start counting
+		// from the first tool call, which can be minutes into the run.
+		c.guard.StartSession(sessionID)
 		opts.Hooks = c.guard.Hooks()
 	}
 	if c.tx != nil { // persist raw human↔AI conversation; one accumulating file per thread
@@ -227,29 +469,26 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		ctx = withoutResearchGuide(ctx)
 	}
 	if err := AttachResearchRuntime(ctx, &opts, c.model, sessionWorkDir, message); err != nil {
-		return "", err
+		return "", "", err
 	}
 	personalSessionOptions(ctx, &opts)
-	if c.completionCheck != nil {
-		opts.Hooks = &completionCheckHooks{HookRunner: opts.Hooks, check: c.completionCheck}
-	}
 	s := agentcore.NewSession(opts)
 	defer s.Close()
 	// reload prior conversation so the agent has context across turns (each Chat is
 	// a fresh session). First turn: no file yet → Resume loads nothing and proceeds.
 	if c.tx != nil {
 		if err := resumeSession(s, sessionID); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	// re-unlock skill-gated MCPs from prior Skill() calls in the reloaded history so
 	// revealed tools stay callable across the fresh session.
 	seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
-	text, _, err := captureRunSession(ctx, s, message, func(r db.Activity) {
+	text, reason, err := captureRunSession(ctx, s, message, func(r db.Activity) {
 		if emit != nil {
 			r.Worker = agentKey
 			emit(r)
 		}
 	})
-	return text, err
+	return text, reason, err
 }

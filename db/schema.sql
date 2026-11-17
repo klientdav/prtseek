@@ -479,6 +479,10 @@ CREATE TABLE IF NOT EXISTS conversations (
     title          TEXT NOT NULL DEFAULT '',
     llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL,
     pinned_at      DATETIME,
+    -- Archived threads keep their full history but leave the working list.
+    -- Separate from DELETE on purpose: an operator finishing a batch of
+    -- challenges wants the write-up material to survive.
+    archived_at    DATETIME,
     created_at     DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
     updated_at     DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now'))
 );
@@ -864,6 +868,21 @@ CREATE TABLE IF NOT EXISTS task_intelligence (
     UNIQUE(task_id,kind,fingerprint)
 );
 
+-- lessons: 跨任务经验沉淀（安全底座④）。writeup 完成时抽 3-5 条「可复用教训」
+-- 写入；新任务 triage 时按题型/标签检索注入，让失败路线与有效手法跨任务复用。
+-- scope 是自由文本标签集（如 "web,sqli"），匹配用 LIKE，不需要严格 enum。
+CREATE TABLE IF NOT EXISTS lessons (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'lesson' CHECK (kind IN ('lesson','failure_route','technique')),
+    use_count INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_companies_nkey ON companies(nkey);
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_av2_root_domain  ON assets(domain) WHERE type = 'root_domain';
@@ -1119,3 +1138,5 @@ CREATE TRIGGER IF NOT EXISTS touch_task_intercept_rules AFTER UPDATE ON task_int
 CREATE TRIGGER IF NOT EXISTS touch_notification_channels AFTER UPDATE ON notification_channels WHEN NEW.updated_at=OLD.updated_at BEGIN UPDATE notification_channels SET updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=NEW.id; END;
 
 CREATE TRIGGER IF NOT EXISTS touch_task_intelligence AFTER UPDATE ON task_intelligence WHEN NEW.updated_at=OLD.updated_at BEGIN UPDATE task_intelligence SET updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=NEW.id; END;
+
+CREATE TRIGGER IF NOT EXISTS touch_lessons AFTER UPDATE ON lessons WHEN NEW.updated_at=OLD.updated_at BEGIN UPDATE lessons SET updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=NEW.id; END;

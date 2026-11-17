@@ -47,6 +47,26 @@ GROUP BY c.id`)
 	return out, rows.Err()
 }
 
+// ConversationParentMap returns child_id → parent_id for every delegation edge.
+// The chat sidebar uses it to fold delegated conversations under their parent
+// instead of showing every worker session as a top-level thread.
+func (d *DB) ConversationParentMap() (map[int64]int64, error) {
+	rows, err := d.Query(`SELECT child_id, parent_id FROM conversation_delegations`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int64{}
+	for rows.Next() {
+		var child, parent int64
+		if err := rows.Scan(&child, &parent); err != nil {
+			return nil, err
+		}
+		out[child] = parent
+	}
+	return out, rows.Err()
+}
+
 // Conversation is one ChatGPT-style chat thread bound to an agent key. It lives
 // independent of the pentest exploration graph — see schema.sql §I.
 type Conversation struct {
@@ -58,6 +78,12 @@ type Conversation struct {
 	PinnedAt     *time.Time `json:"pinned_at,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
+	// ArchivedAt moves a thread out of the working list without destroying it.
+	// Distinct from delete: an archived conversation keeps its whole history and
+	// can be restored, which is what an operator actually wants after a batch of
+	// completed challenges — deleting loses the write-up source material.
+	Archived   bool       `json:"archived"`
+	ArchivedAt *time.Time `json:"archived_at,omitempty"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
@@ -66,15 +92,19 @@ type ConversationPatch struct {
 	Pinned *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, archived_at`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
-	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt)
+	var pinnedAt, archivedAt sql.NullTime
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &archivedAt)
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
+	}
+	if archivedAt.Valid {
+		c.Archived = true
+		c.ArchivedAt = &archivedAt.Time
 	}
 	return c, err
 }
@@ -234,6 +264,39 @@ func (d *DB) DeleteConversations(ids []int64) ([]int64, error) {
 		deleted = append(deleted, id)
 	}
 	return deleted, rows.Err()
+}
+
+// ArchiveConversations sets or clears archived_at on the given threads in one
+// statement and returns the ids that were actually present. Archiving is the
+// reversible counterpart of DeleteConversations: history is untouched, only the
+// thread's visibility in the working list changes.
+func (d *DB) ArchiveConversations(ids []int64, archived bool) ([]int64, error) {
+	if len(ids) == 0 {
+		return []int64{}, nil
+	}
+	var q string
+	if archived {
+		q = `UPDATE conversations
+SET archived_at = COALESCE(archived_at, (strftime('%Y-%m-%d %H:%M:%f','now')))
+WHERE id IN (SELECT value FROM json_each($1)) RETURNING id`
+	} else {
+		q = `UPDATE conversations SET archived_at = NULL
+WHERE id IN (SELECT value FROM json_each($1)) RETURNING id`
+	}
+	rows, err := d.Query(q, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]int64, 0, len(ids))
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // AppendConvActivity records one step of a conversation (human message or an agent

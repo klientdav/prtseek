@@ -483,7 +483,7 @@ func (r *runner) buildPrompt() string {
 // exposed: the platform's own tool surface is reachable over its API, but a CTF
 // box does not need it, and every extra schema costs prompt tokens.
 func (r *runner) tools() []actool.CoreTool {
-	base := actool.DefaultTools()
+	base := agent.HostDefaultTools()
 	out := make([]actool.CoreTool, 0, len(base)+5)
 	out = append(out, base...)
 	out = append(out,

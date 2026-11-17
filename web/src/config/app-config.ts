@@ -3,11 +3,11 @@ import packageJson from "../../package.json";
 const currentYear = new Date().getFullYear();
 
 export const APP_CONFIG = {
-  name: "prtseek",
+  name: "Witch Chef",
   version: packageJson.version,
-  copyright: `© ${currentYear}, prtseek.`,
+  copyright: `© ${currentYear}, Witch Chef.`,
   meta: {
-    title: "prtseek — 研究终端",
-    description: "prtseek · 分析、研究与验证工作台",
+    title: "Witch Chef — 研究终端",
+    description: "Witch Chef · 分析、研究与验证工作台",
   },
 };

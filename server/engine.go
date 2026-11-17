@@ -68,9 +68,17 @@ var errWorkControlConflict = errors.New("work control conflict")
 // for the next LLM call but must not replay this whole intent on the backup.
 // Unreadable history also requires intervention, not a fresh attempt that could
 // repeat effects from the lost conversation.
+//
+// A FlashProtocolError is split by kind: one describing a bad MODEL TURN
+// (invalid_arguments, truncated_tool …) means nothing was executed, so re-running
+// the intent is safe and is the only way to survive a one-off bad sample. One
+// describing broken HISTORY cannot be fixed by re-running, so it stays blocked.
 func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
 	var protocolErr *agent.FlashProtocolError
 	var resumeErr *agent.SessionResumeError
+	if errors.As(err, &protocolErr) && protocolErr.Recoverable() {
+		return reason == harness.ReasonModelError && !isTaskLLMRuntimeError(err)
+	}
 	return reason == harness.ReasonModelError && !isTaskLLMRuntimeError(err) &&
 		!errors.As(err, &protocolErr) && !errors.As(err, &resumeErr)
 }
@@ -785,6 +793,9 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	// 任务启动即把本任务的登记范围装进记录代理（安全底座②）：后续 agent/UI 改
+	// scope 也有各自的刷新点，这里是初始围栏。
+	e.m.refreshTrafficScope(t.ID)
 	slots, err := workerSlotsForTask(t, e.m.WorkerPools(), e.m.Workers())
 	if err != nil {
 		log.Printf("[engine] task %s worker pool invalid, using legacy workers: %v", t.ID, err)

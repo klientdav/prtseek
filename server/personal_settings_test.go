@@ -36,7 +36,7 @@ func TestCTFConversationPreservesProfileThinking(t *testing.T) {
 	if chat == nil {
 		t.Fatal("missing CTF chat agent")
 	}
-	if _, err := chat.Chat(context.Background(), "solver", s.convBusyKey(c.ID), "Analyze local CTF evidence", 0, 10*time.Second, false, nil); err != nil {
+	if _, _, err := chat.Chat(context.Background(), "solver", s.convBusyKey(c.ID), "Analyze local CTF evidence", 0, 10*time.Second, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if wire["reasoning_effort"] != "high" {

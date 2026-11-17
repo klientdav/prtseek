@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
@@ -26,8 +27,67 @@ const judgeWorkerLane = "judge"
 
 // chatGuard returns a guard wired with the manager's interceptor, used for chat
 // conversations. Called once per applyLLM so a new LLM config always gets a fresh guard.
+// The engine-level stall watch is ON: chat sessions are where CTF solving happens,
+// and repeated zero-yield actions must be blocked at the engine layer rather than
+// left to the model's own discipline.
 func (s *Server) chatGuard() *guard.Guard {
-	return guard.NewWithInterceptor(s.m.interceptor)
+	g := guard.NewWithInterceptor(s.m.interceptor)
+	g.SetWatchEnabled(true)
+	// Modality gate (架构层): once a vision model is configured, OCR before
+	// analyze_media is blocked at the engine layer. Without a configured vision
+	// model the gate stays inert (blocking would leave no path at all).
+	g.SetVisionAvailable(agent.VisionAvailable)
+	// Difficulty clock (架构层): five minutes on one challenge is the operator's
+	// definition of "hard", and hard means fan out. This names the tool the nudge
+	// points at; the clock itself is pinned per run in Chat via StartSession.
+	g.SetTimePressureDelegationHint("delegate_agent")
+	// Context-pressure gate (架构层): repetitive context-heavy work is pushed
+	// toward a sub-agent once this session has absorbed several bulky outputs.
+	g.SetDelegationHint("delegate_agent")
+	// Anti-duplication gate (架构层): a parent that keeps exploring after
+	// delegating is probably redoing a child's work. The resolver lets the nudge
+	// name the children instead of speaking abstractly.
+	g.SetChildrenResolver(func(sessionID string) []string { return s.delegationChildren(sessionID) })
+	return g
+}
+
+// delegationChildren lists a session's delegated sub-tasks for the guard's nudge
+// message. sessionID is "conv-<id>", so the conversation id is parsed back out.
+func (s *Server) delegationChildren(sessionID string) []string {
+	if s.m.pg == nil {
+		return nil
+	}
+	parentID := 0
+	if strings.HasPrefix(sessionID, "conv-") {
+		parentID, _ = strconv.Atoi(strings.TrimPrefix(sessionID, "conv-"))
+	}
+	if parentID <= 0 {
+		return nil
+	}
+	rows, err := s.m.pg.Query(`SELECT c.agent_key, c.id, COALESCE(c.title,''), COALESCE(d.state,'')
+	 FROM conversation_delegations d JOIN conversations c ON c.id=d.child_id
+	 WHERE d.parent_id=$1 ORDER BY c.id DESC LIMIT 6`, parentID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var key, title, state string
+		var id int64
+		if rows.Scan(&key, &id, &title, &state) != nil {
+			continue
+		}
+		label := map[string]string{"running": "进行中", "completed": "已完成", "failed": "失败", "cancelled": "已取消"}[state]
+		if label == "" {
+			label = state
+		}
+		if len([]rune(title)) > 60 {
+			title = string([]rune(title)[:60]) + "…"
+		}
+		out = append(out, key+" · #"+strconv.FormatInt(id, 10)+" · "+label+" · "+title)
+	}
+	return out
 }
 
 // wireInterceptReviewer installs the LLM fallback judge into the interceptor. The

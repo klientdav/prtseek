@@ -58,5 +58,5 @@ export function sectionFor(path: string): [string, string] {
   const match = links
     .filter((item) => path === item.url || path.startsWith(`${item.url}/`))
     .sort((a, b) => b.url.length - a.url.length)[0];
-  return match ? [match.title, `PRTSEEK / ${match.id.toUpperCase()}`] : ["对话", "PRTSEEK"];
+  return match ? [match.title, `WITCH CHEF / ${match.id.toUpperCase()}`] : ["对话", "WITCH CHEF"];
 }

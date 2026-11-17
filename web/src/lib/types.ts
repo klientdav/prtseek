@@ -723,6 +723,22 @@ export interface FindingRetest {
   finished_at: string | null;
 }
 
+// Task folder (任务管理): a human-facing grouping of conversations plus a
+// free-form clue page. Distinct from the pentest `Task` above — a folder has no
+// lifecycle, no exploration graph, and owns no agent state.
+export interface ConvFolder {
+  id: number;
+  name: string;
+  description: string;
+  clue_markdown: string;
+  pinned?: boolean;
+  pinned_at?: string | null;
+  archived_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  conversation_count: number;
+}
+
 export interface Conversation {
   mode?: "standard" | "ctf";
   id: number;
@@ -740,6 +756,14 @@ export interface Conversation {
   background_task_id?: string;
   pinned?: boolean;
   pinned_at?: string | null;
+  // Archived threads keep their history but leave the working list.
+  archived?: boolean;
+  archived_at?: string | null;
+  // Delegation tree links (GET /api/conversations). A child is folded under its
+  // parent in the sidebar; child_count is set on the parent row.
+  parent_id?: number | null;
+  child_count?: number;
+  folder_id?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -918,6 +942,11 @@ export interface Settings {
   // worker/主 agent/对话)由 noa 接管上下文压缩,取代内置 compaction;每 run 读一次,对
   // 之后启动的 run 生效。
   noa_compaction?: boolean;
+  // 视觉模型：analyze_media 工具把图片/视频帧发给这个 LLM profile 的模型分析。
+  // 0/未设 = 未配置（工具会报明确错误）。与主模型分开，因为文本模型通常不支持图片输入。
+  vision_profile_id?: number;
+  // 判断模型：指向一个 LLM 配置的 id（0 = 未配置）。运行被判定卡住时由它给出下一步策略。
+  advisor_profile_id?: number;
   // ---- 漏洞 IM 推送（渠道本身是独立资源，见 /api/notify/*，这里只有三项全局配置）----
   notify_enabled?: boolean; // 推送总开关，默认开；用于维护期一键止血
   notify_public_base_url?: string; // 漏洞详情回链的外部访问地址；空=消息不带回链
@@ -1755,4 +1784,17 @@ export interface IntelligencePage {
   total: number;
   counts: Record<IntelligenceKind, number>;
   enabled: boolean;
+}
+
+// 特殊模型连通性检查结果（/api/settings/model-health）。
+// ok=false 时 error 是上游原话（例如 "No available channel for model X"）。
+export interface ModelHealth {
+  ok: boolean;
+  profile_id: number;
+  model?: string;
+  latency_ms?: number;
+  error?: string;
+  checked_at: string;
+  from_cache?: boolean;
+  not_set_hint?: string;
 }

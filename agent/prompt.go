@@ -21,10 +21,24 @@ type MainVars struct{ Goal, AssetSummary, FindingsSummary, DataDir, Now string }
 type GoalsVars struct{ EngagementDescription, DataDir, Now string }
 
 // nowStr is the server-local wall-clock string exposed as the universal {{.Now}}
-// prompt variable. renderSystem runs on every agent turn/round, so this is fresh
-// each run — a prompt can subtract it from a fixed start stamp to reason about
-// elapsed time (e.g. a timed benchmark's "last N hours" window).
-func nowStr() string { return time.Now().Format("2006-01-02 15:04:05 MST") }
+// prompt variable.
+//
+// DAY GRANULARITY, DELIBERATELY. This used to render `2006-01-02 15:04:05 MST`,
+// which changed on every single turn — and the system prompt is the head of the
+// cached prefix, so a timestamp that ticks every second invalidates the ENTIRE
+// prompt cache on every request. Measured: per-call cache-hit rate sat at 28%,
+// against 45% on builds without this.
+//
+// What a prompt actually needs from the clock is context ("which day is this",
+// "how long has this task been running"), not the second. A date is stable for a
+// whole day, which keeps the prefix cacheable while still letting a prompt reason
+// about multi-day windows.
+//
+// If a prompt genuinely needs sub-day precision, it should take elapsed time from
+// a value stamped ONCE per run (see taskclock.go / runinfo.go), not from a
+// re-rendered clock string — the same reason elapsed time is not a good thing to
+// interpolate into a cached prefix.
+func nowStr() string { return time.Now().Format("2006-01-02 MST") }
 
 // renderSystem returns the rendered system-prompt BODY (段 [A]) for agentKey.
 // Precedence: the DB-stored template (if any) over the built-in default template

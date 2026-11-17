@@ -1,4 +1,4 @@
 @echo off
-rem Compatibility entry point; the new launcher never replaces a running EXE.
-call "%~dp0start-prtseek.cmd" %*
+rem Compatibility entry point; forwards to the single launcher.
+call "%~dp0start-local.cmd" %*
 exit /b %errorlevel%

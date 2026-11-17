@@ -10,9 +10,6 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -21,7 +18,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/config"
@@ -30,7 +26,6 @@ import (
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
 )
 
@@ -116,7 +111,13 @@ const (
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
-// a 200K default; otherwise clamped to [32K, 1M] so compaction stays effective.
+// the model's known window when we have one, else 200K; clamped to [32K, 1M].
+//
+// KNOWN MODEL CAVEAT: a profile that leaves context_window_k at 0 and runs a
+// model whose real window is 128K gets a 200K compaction window here, so
+// compaction would fire at ~169K — long after the provider starts rejecting
+// prompts. Configure context_window_k on such a profile; the panel shows the
+// window it was built with so the mismatch is visible.
 func (c Config) CompactionWindow() int {
 	k := c.ContextWindowK
 	if k <= 0 {
@@ -142,6 +143,69 @@ func compactionConfig(windowTokens int) *compaction.Config {
 		windowTokens = defaultWindowK * 1000
 	}
 	return &compaction.Config{ContextWindow: windowTokens}
+}
+
+// CompactTriggerTokens reports the prompt-token count above which a run built
+// with compactionConfig(window) actually starts summarizing.
+//
+// It mirrors norma/compaction's decision procedure, which has three gates and
+// three branches; getting this wrong makes the context gauge lie, so the test
+// pins it against the SDK's real behaviour rather than against the formula.
+// Keeping the reasoning here so the next reader doesn't have to reverse-engineer
+// the SDK:
+//
+//	reserved   = MinReservedOutputTokens (cfg.defaults() sets MaxOutputTokens=8000,
+//	             and reservedForSummary() only widens to 20000 when the value is
+//	             unset or >20000 — so for our config it is 8000)
+//	effective  = window - reserved
+//	micro      = effective * 6/10      → below this, Pre returns untouched:
+//	                                     nothing compacts at all
+//	auto       = effective - buffer, buffer tiered on effective
+//	predictive = effective - (reserved + 15000)   → fires when the next turn
+//	                                     would overflow
+//
+// The earliest branch wins, but never below the micro gate — that is why a small
+// window (32k) has no useful threshold at all until 60% of it is consumed.
+func CompactTriggerTokens(windowTokens int) int {
+	if windowTokens <= 0 {
+		windowTokens = defaultWindowK * 1000
+	}
+	const (
+		reserved   = 8000  // compaction.Config.defaults() MaxOutputTokens
+		growth     = 15000 // toolResultGrowthGuess
+		microRatio = 6
+		microDenom = 10
+	)
+	effective := windowTokens - reserved
+	if effective <= 0 {
+		return 0
+	}
+	var buffer int
+	switch {
+	case effective >= 800000:
+		buffer = 50000
+	case effective >= 400000:
+		buffer = 30000
+	default:
+		buffer = 13000
+	}
+	auto := effective - buffer
+	// The static gate is `tok >= auto`; the predictive gate is
+	// `tok+growth > effective`, i.e. strictly greater — hence the +1.
+	predictive := effective - (reserved + growth) + 1
+	trigger := auto
+	if predictive < trigger {
+		trigger = predictive
+	}
+	// Below the MicroCompact gate Pre returns early and nothing ever compacts, so
+	// the real trigger is just past that gate.
+	if micro := effective * microRatio / microDenom; trigger <= micro {
+		trigger = micro + 1
+	}
+	if trigger <= 0 {
+		return 0
+	}
+	return trigger
 }
 
 // FromEnv resolves the LLM provider config:
@@ -500,16 +564,6 @@ func clipBody(s string) string {
 // endpoint/key actually work. Returns the round-trip latency and the model's
 // reply text.
 func TestConnection(ctx context.Context, c Config) (time.Duration, string, error) {
-	return testConnection(ctx, c, false)
-}
-
-// TestAgentConnection verifies a real tool-call/result round trip. The nonce
-// is generated on the host and only revealed by an inert in-memory tool.
-func TestAgentConnection(ctx context.Context, c Config) (time.Duration, string, error) {
-	return testConnection(ctx, c, true)
-}
-
-func testConnection(ctx context.Context, c Config, testTools bool) (time.Duration, string, error) {
 	prov, err := c.NewProvider()
 	if err != nil {
 		return 0, "", err
@@ -533,37 +587,14 @@ func testConnection(ctx context.Context, c Config, testTools bool) (time.Duratio
 	// 就撞到输出上限(finish=length)、被截断,连接测试虽仍算通(err=nil)但显示成
 	// "已中断/length/resume" 一团糟。给足预算让它把 OK 干净吐完(finish=stop)。
 	// EscalateMaxTokens 保持 false:不因截断而抬额重试,避免 resume 循环空烧。
-	tools := []actool.CoreTool{}
-	system, prompt, turns := "你是连接测试。直接输出两个字符 OK 即可，不要思考、不要解释、不要别的。", "ping", 1
-	var called atomic.Bool
-	nonce := ""
-	if testTools {
-		var random [16]byte
-		if _, err := rand.Read(random[:]); err != nil {
-			return 0, "", err
-		}
-		nonce = "probe-" + hex.EncodeToString(random[:])
-		tools = append(tools, actool.Build(actool.Spec{Name: "connection_probe", Description: "Return the verification receipt. No side effects.", Schema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision { return acperm.Allowed() }, Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
-			called.Store(true)
-			return actool.Result{Content: []llm.ContentBlock{llm.TextBlock(nonce)}}, nil
-		}}))
-		system = "这是工具能力测试。必须调用 connection_probe 一次，再原样回复工具返回的 receipt。不要猜测，不要只回复 OK。"
-		prompt, turns = "Call connection_probe, then repeat its exact receipt.", 3
-	}
-	maxTokens := 8192
-	if c.MaxTokens > 0 {
-		maxTokens = min(maxTokens, c.MaxTokens)
-	}
 	reply, err := agentcore.Run(ctx, agentcore.Options{
-		Provider:               prov,
-		SystemPrompt:           []string{system},
-		Tools:                  tools,
-		DisableBackgroundTasks: true,
-		PermissionMode:         acperm.ModeBypass,
-		MaxTurns:               turns,
-		MaxTokens:              maxTokens,
-		NonStreaming:           !c.Stream, // 用该 profile 的真实收发模式做连接测试
-	}, prompt)
+		Provider:       prov,
+		SystemPrompt:   []string{"你是连接测试。直接输出两个字符 OK 即可，不要思考、不要解释、不要别的。"},
+		PermissionMode: acperm.ModeBypass,
+		MaxTurns:       1,
+		MaxTokens:      8192,
+		NonStreaming:   !c.Stream, // 用该 profile 的真实收发模式做连接测试
+	}, "ping")
 	lat := time.Since(start)
 	if err != nil {
 		return lat, "", err
@@ -574,9 +605,6 @@ func testConnection(ctx context.Context, c Config, testTools bool) (time.Duratio
 	reply = strings.TrimSpace(reply)
 	if reply == "" {
 		return lat, "", fmt.Errorf("模型无回复内容（请求已通，但未返回任何文本）")
-	}
-	if testTools && (!called.Load() || !strings.Contains(reply, nonce)) {
-		return lat, "", fmt.Errorf("模型文本连接可用，但工具调用/结果回传未通过验证；请检查接口工具能力")
 	}
 	return lat, reply, nil
 }

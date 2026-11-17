@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -51,6 +52,15 @@ type conversationListItem struct {
 	BackgroundStatus string `json:"background_status,omitempty"`
 	BackgroundPaused bool   `json:"background_paused,omitempty"`
 	BackgroundTaskID string `json:"background_task_id,omitempty"`
+	// ParentID / ChildCount make the delegation tree visible in the sidebar: a
+	// child row is normally folded under its parent, and a parent row shows how
+	// many sub-sessions it owns. Absent (nil) means "no delegation edge".
+	ParentID   *int64 `json:"parent_id,omitempty"`
+	ChildCount int    `json:"child_count,omitempty"`
+	// FolderID is the 任务夹 this conversation is filed under (absent = unfiled).
+	// Children inherit their parent's folder at delegation time, so a whole tree
+	// reports the same folder id.
+	FolderID *int64 `json:"folder_id,omitempty"`
 }
 
 func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
@@ -70,8 +80,43 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 		busy[c.ID] = s.chatBusy[s.convBusyKey(c.ID)]
 	}
 	s.chatMu.Unlock()
+	// Delegation edges: children fold under their parent in the sidebar, and each
+	// parent advertises how many sub-sessions it owns so the folder can show it.
+	parents, err := pg.ConversationParentMap()
+	if err != nil {
+		parents = nil // the list is still useful without the tree
+	}
+	children := make(map[int64]int, len(parents))
+	for _, pid := range parents {
+		children[pid]++
+	}
+	pinned := map[int64]bool{}
+	for _, c := range cs {
+		if c.Pinned {
+			pinned[c.ID] = true
+		}
+	}
+	// 任务夹归属：一次查询拿全表映射，避免每个会话查一次。
+	folders, err := pg.ConversationFolderMap()
+	if err != nil {
+		folders = nil // 列表本身仍然可用，只是不显示归夹
+	}
 	for _, c := range cs {
 		item := conversationListItem{personalConversationView: s.personalConversationView(c), Running: busy[c.ID]}
+		if pid, ok := parents[c.ID]; ok {
+			// A pinned child stays top-level: the operator asked for it explicitly.
+			if !pinned[c.ID] {
+				v := pid
+				item.ParentID = &v
+			}
+		}
+		if n := children[c.ID]; n > 0 {
+			item.ChildCount = n
+		}
+		if fid, ok := folders[c.ID]; ok && fid > 0 {
+			v := fid
+			item.FolderID = &v
+		}
 		if run, err := pg.PersonalBackgroundRun(c.ID, ""); err == nil && run != nil {
 			item.BackgroundTaskID = strconv.FormatInt(run.TaskID, 10)
 			item.BackgroundStatus = run.State
@@ -400,6 +445,59 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+// convArchiveBatch archives or restores up to maxConversationDeleteBatch
+// conversations in one call. Same id validation as the delete batch so a stale
+// sidebar selection reports per-item results instead of silently dropping rows.
+func (s *Server) convArchiveBatch(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	var request struct {
+		IDs      []int64 `json:"ids"`
+		Archived bool    `json:"archived"`
+	}
+	if !decodeConversationRequest(w, r, &request) {
+		return
+	}
+	ids := make([]int64, 0, len(request.IDs))
+	seen := make(map[int64]struct{}, len(request.IDs))
+	for _, id := range request.IDs {
+		if id <= 0 {
+			writeErr(w, http.StatusBadRequest, "对话 id 无效")
+			return
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 || len(ids) > maxConversationDeleteBatch {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("ids 数量必须为 1-%d", maxConversationDeleteBatch))
+		return
+	}
+	changed, err := pg.ArchiveConversations(ids, request.Archived)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	changedSet := make(map[int64]struct{}, len(changed))
+	for _, id := range changed {
+		changedSet[id] = struct{}{}
+	}
+	items := make([]conversationDeleteItem, 0, len(ids))
+	for _, id := range ids {
+		_, ok := changedSet[id]
+		item := conversationDeleteItem{ID: id, OK: ok}
+		if !ok {
+			item.Error = "conversation not found"
+		}
+		items = append(items, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (s *Server) convBusyKey(id int64) string { return "conv-" + strconv.FormatInt(id, 10) }
 
 // pgConversationMessages returns steps after ?since=cursor plus whether a turn is
@@ -515,11 +613,6 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		writeErr(w, 400, "消息不能为空")
 		return
 	}
-	req.Attachments, err = s.resolveConversationAttachments(c.ID, req.Attachments)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	agentMessage, ok := s.prepareChatMentionMessage(w, msg)
 	if !ok {
 		return
@@ -543,6 +636,12 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// Framework preflight (架构层): on a CTF role's opening turn, if the input is
+	// missing the material a challenge needs, prefix a mandatory preflight block
+	// so the model must request the gaps and run a search before burning budget
+	// on guesses. Must run BEFORE the user turn is appended (freshness check).
+	fresh := conversationIsFresh(pg, c.ID)
+
 	// persist + float the human turn; auto-title the thread from the first message.
 	// Worker is the agent key (not "user") so the transcript stays a single lane
 	// (no worker chips) — the kind='user' already right-aligns it as a human bubble.
@@ -555,11 +654,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		ua.Detail = msg
 	}
 	if _, err := pg.AppendConvActivity(c.ID, ua); err != nil {
-		s.chatMu.Lock()
-		delete(s.chatBusy, busyKey)
-		s.chatMu.Unlock()
-		writeErr(w, 500, "消息保存失败，请重试")
-		return
+		log.Printf("[conv %d] append user msg failed: %v", c.ID, err)
 	}
 	if c.Title == "" || c.Title == "新对话" {
 		title := firstLine(msg, 40)
@@ -574,8 +669,12 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// Read/Bash tools. baseDir = the agent's per-session CWD (<workDir>/sessions/
 	// conv-<id>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir
 	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
-	baseDir := s.conversationWorkDir(c.ID)
-	s.runConversation(c, composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, msg)
+	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
+	agentMsg := composeAgentMessage(agentMessage, req.Attachments, baseDir)
+	if fresh {
+		agentMsg = s.preflightForChat(c, agentMsg, len(req.Attachments), 0)
+	}
+	s.runConversation(c, agentMsg, busyKey, msg)
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
 
@@ -650,6 +749,24 @@ func (s *Server) conversationRunContext(id int64, busyKey string) (context.Conte
 }
 
 func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string) {
+	// Bound the number of DISTINCT live delegation roots.
+	//
+	// Per-parent wave width (delegationWaveWidth) caps one level; this caps the
+	// whole forest. Both are needed: a task whose children each spawn children has
+	// many PARENTS, so a width-only limit still lets 3^depth prefixes advance at
+	// once. Every turn of an ongoing root re-enters here, so acquire is per-root
+	// re-entrant — a root waits only when a DIFFERENT root holds the slots.
+	//
+	// The wait is on the turn, not on the conversation: an already-running
+	// conversation keeps its slot for the whole turn, and a new one queues. That is
+	// the intended shape — spread work across time, do not drop it.
+	root := c.ID
+	if s.m.pg != nil {
+		root = s.m.pg.ConversationRoot(c.ID)
+	}
+	if err := s.roots.acquire(ctx, root); err == nil {
+		defer s.roots.release(root)
+	}
 	defer func() {
 		cancel(agent.AbortChatTurnFinished)
 		s.chatMu.Lock()
@@ -754,28 +871,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	// On a manual stop ctx is cancelled; Chat already emits a clean "已手动停止"
 	// step, so skip the raw-error entry — only surface genuine failures.
 	ca = ca.WithExtraTools(s.conversationTools(c))
-	if isDefaultCTFAgent(c.AgentKey) {
-		var workflow *ctfWorkflowRun
-		ctx, workflow = s.beginCTFWorkflow(ctx, c)
-		if err := s.startCTFExecution(c.ID, c.ID); err != nil {
-			s.closeCTFWorkflow(workflow)
-			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Kind: "text", IsError: true, Summary: "无法保存运行状态，请重试"})
-			return
-		}
-		defer func() {
-			state := finishStatus
-			if ctx.Err() != nil {
-				state = "cancelled"
-			}
-			if ctx.Err() == context.DeadlineExceeded {
-				state = "timed_out"
-			}
-			s.closeCTFWorkflow(workflow)
-			s.finishCTFExecution(c.ID, state)
-		}()
-		ca = ca.WithCompletionCheck(func() string { return workflow.completionCheck(c.ID) })
-	}
-	if _, err := ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
+	if _, _, err := ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
 		finishReason = err.Error()
 		if ctx.Err() == nil {
 			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,

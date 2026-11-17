@@ -74,9 +74,18 @@ type Server struct {
 	// convBusyKey), so a manual stop can abort JUST that session's agent run. Set/
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
-	chatCancel   map[string]context.CancelCauseFunc
-	workflowMu   sync.Mutex
-	workflowRuns map[int64]*ctfWorkflowRun
+	chatCancel map[string]context.CancelCauseFunc
+
+	// liveRoots bounds how many DISTINCT delegation roots advance a prompt prefix
+	// at the same time. Per-parent width is not enough: with width 3 and depth 4 a
+	// single task still reaches 3^4 live leaves, each with its own prefix. Measured
+	// 2026-11-15: 79 live conversations from ONE root task corresponded to a 17%
+	// cache hit rate, against 91% at low concurrency with byte-identical requests.
+	roots *liveRoots
+	// childSlots bounds how many delegated children execute at once across the
+	// whole process — see maxConcurrentChildren for why the per-parent wave width
+	// and the per-root limit do not cover this case.
+	childSlots chan struct{}
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's策略: serial → limit 1 (+ optional
@@ -105,6 +114,12 @@ type Server struct {
 	provCacheMu   sync.Mutex
 	provByProfile map[int64]*provEntry
 	provCacheGen  uint64
+
+	// probeMu / probeCache back POST /api/settings/model-health: a real call to the
+	// configured vision and judgement models so a silently-broken profile is
+	// visible in the UI instead of only after an afternoon of fallbacks.
+	probeMu    sync.Mutex
+	probeCache map[string]probeCacheEntry
 	// Quota histories survive provider/agent cache invalidation. Key 0 belongs
 	// to the non-persisted global config; persisted profiles use their DB IDs.
 	requestLimiters map[int64]*agent.RequestLimiter
@@ -159,7 +174,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
-		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
+		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
+		roots: newLiveRoots(maxLiveRoots), childSlots: make(chan struct{}, maxConcurrentChildren)}
 	s.initSideQuestions()
 	if m.pg != nil {
 		if err := s.basicAuth.load(m.pg); err != nil {
@@ -235,6 +251,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			return a.TaskTimeoutWrapupMaxTurns, true
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
+		wireLessons(m.pg)                               // 跨任务经验库回调接线（安全底座④）
+		wireVision(m.pg)                                // 视觉模型回调接线：analyze_media 图片/视频
+		// 判断模型回调接线：卡住时把局面交给更强的模型给出下一步策略。
+		// 复用既有的 profile provider 缓存（配置编辑会使其失效），避免另一份会过期的缓存。
+		wireAdvisor(m.pg, s.providerForProfile)
+		wireEvidence(m.pg) // 会话树共享信息板（观察共享、结论独立）
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
@@ -475,6 +497,12 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		s.cfgMu.Lock()
 		profName := s.llmProf
 		s.cfgMu.Unlock()
+		// 同 provider 流中途重试（架构层），见 agent/stream_retry.go。
+		// 错误体压缩：上游 5xx 常回整页 HTML（Cloudflare 520 实测 6KB），SDK 会把它
+		// 原样拼进错误字符串，再进入终端摘要、活动记录和 token 计数。这层只改文案，
+		// 不影响重试判定（分类发生在其内层）。包一次即可（幂等，但重复包无意义）。
+		prov = agent.WithErrorCompaction(prov)
+		prov = agent.WithStreamRetry(prov, streamRetryAttemptsFor(cfg))
 		prov = llmrec.Wrap(prov, s.m.Database(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
 		prov = bindSideProvider(prov, cfg, 0, profName)
 	}
@@ -502,11 +530,14 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	// (backend/key) and gates Enabled per-conversation-agent at Chat time. 对话始终用激活配置。
 	s.chatAgent = agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, win) // chat page runner
 	s.chatAgent.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	agent.SetWebFetchConfig(s.m.ProxyAddr(), s.m.ProxyCACert())
 	s.chatAgent.SetWebSearch(s.m.WebSearchOpts())
 	s.chatAgent.SetGuard(s.chatGuard())
 	s.chatAgent.SetNonStreaming(nonStreamingResolver(cfg))
 	s.chatAgent.SetMaxTokens(maxTokensResolver(cfg))
 	s.chatAgent.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
+	s.chatAgent.SetToolBudget(s.toolBudget)             // 工具 schema 预算（0 = 不延迟）
+	s.chatAgent.SetLessonsFn(s.lessonsBlockFor)         // 跨任务经验注入 triage/command/solver 系统提示(安全底座④)
 	s.llmProv = prov
 	s.llmCfg = cfg
 	s.llmOn = true
@@ -625,6 +656,14 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
 		return nil, agent.Config{}, false
 	}
+	// 流中途重试（架构层）：Cloudflare 等边缘节点会例行 RST 长连接，SDK 只在建连阶段
+	// 重试，流一旦开始断流就直接冒泡成 model_error 并结束整轮。包在 llmrec 之外，
+	// 让每次重放都被计入用量。
+	// 错误体压缩：上游 5xx 常回整页 HTML（Cloudflare 520 实测 6KB），SDK 会把它
+	// 原样拼进错误字符串，再进入终端摘要、活动记录和 token 计数。这层只改文案，
+	// 不影响重试判定（分类发生在其内层）。
+	prov = agent.WithErrorCompaction(prov)
+	prov = agent.WithStreamRetry(prov, streamRetryAttemptsFor(cfg))
 	if profile != nil {
 		prov = llmrec.Wrap(prov, s.m.Database(), cfg.Model, profile.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
 		prov = bindSideProvider(prov, cfg, id, profile.Name)
@@ -667,11 +706,13 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
 	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	agent.SetWebFetchConfig(s.m.ProxyAddr(), s.m.ProxyCACert())
 	ca.SetWebSearch(s.m.WebSearchOpts())
 	ca.SetGuard(s.chatGuard())
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
 	ca.SetMaxTokens(maxTokensResolver(cfg))
 	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
+	ca.SetToolBudget(s.toolBudget)             // 工具 schema 预算（0 = 不延迟）
 	s.profMu.Lock()
 	if ex := s.profChatAgents[id]; ex != nil { // lost the race → keep the winner
 		ca = ex
@@ -707,9 +748,9 @@ func (s *Server) Handler() http.Handler {
 	s.registerSideRoutes(mux)
 	s.registerPersonalSettingsRoutes(mux)
 	mux.HandleFunc("GET /api/conversations/{id}/delegations", s.conversationDelegations)
-	mux.HandleFunc("GET /api/conversations/{id}/overview", s.conversationOverview)
-	mux.HandleFunc("GET /api/conversations/{id}/files", s.conversationFiles)
-	mux.HandleFunc("GET /api/conversations/{id}/file", s.conversationFile)
+	mux.HandleFunc("GET /api/conversations/{id}/delegation-tree", s.conversationDelegationTree)
+	mux.HandleFunc("GET /api/conversations/{id}/context", s.conversationContext)
+	s.convFolderRoutes(mux) // 任务夹（任务管理）：会话分组 + 线索页
 	s.registerPersonalBackgroundRoutes(mux)
 	s.registerToolpackRoutes(mux)
 
@@ -906,6 +947,9 @@ func (s *Server) Handler() http.Handler {
 		s.getIntelligence(w, r)
 	})
 	mux.HandleFunc("GET /api/settings", s.getSettings)
+	// 特殊模型健康检查：一次真实调用，验证视觉/判断模型真的能用。
+	// 显式 POST：只有用户点「检查连通性」才发起真实（计费）模型调用。
+	mux.HandleFunc("POST /api/settings/model-health", s.modelHealth)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	// 漏洞 IM 推送。渠道是「多实例 + 各自过滤规则」的资源，因此独立成一组
 	// REST 接口，而不是塞进扁平的 /api/settings 键值里。
@@ -932,6 +976,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/conversations", s.pgListConversations)
 	mux.HandleFunc("POST /api/conversations", s.pgCreateConversation)
 	mux.HandleFunc("POST /api/conversations/delete/batch", s.pgDeleteConversationsBatch)
+	mux.HandleFunc("POST /api/conversations/archive/batch", s.convArchiveBatch)
 	mux.HandleFunc("PATCH /api/conversations/{id}", s.pgRenameConversation)
 	mux.HandleFunc("PATCH /api/conversations/{id}/profile", s.pgUpdateConversation)
 	mux.HandleFunc("DELETE /api/conversations/{id}", s.pgDeleteConversation)
@@ -1475,19 +1520,16 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 // testLLM makes a real minimal completion to verify the config works.
 func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Provider         string  `json:"provider"`
-		Model            string  `json:"model"`
-		BaseURL          string  `json:"base_url"`
-		Proxy            string  `json:"proxy"`
-		APIKey           string  `json:"api_key"`
-		ThinkingType     string  `json:"thinking_type"`
-		ReasoningEffort  string  `json:"reasoning_effort"`
-		ProfileID        *int64  `json:"profile_id"` // 测已存 profile 时传入：api_key 为空则用它存的 key
-		Streaming        *bool   `json:"streaming"`  // 省略=流式，与保存 profile 时同一套默认
-		SessionHeaderKey *string `json:"session_header_key"`
-		TestTools        bool    `json:"test_tools"`
-		MaxTokens        int     `json:"max_tokens"`
-		MaxTokensField   string  `json:"max_tokens_field"`
+		Provider         string `json:"provider"`
+		Model            string `json:"model"`
+		BaseURL          string `json:"base_url"`
+		Proxy            string `json:"proxy"`
+		APIKey           string `json:"api_key"`
+		ThinkingType     string `json:"thinking_type"`
+		ReasoningEffort  string `json:"reasoning_effort"`
+		ProfileID        *int64 `json:"profile_id"`         // 测已存 profile 时传入：api_key 为空则用它存的 key
+		Streaming        *bool  `json:"streaming"`          // 省略=流式，与保存 profile 时同一套默认
+		SessionHeaderKey string `json:"session_header_key"` // 非空=测试时也带该自定义会话头，值为一次性随机 session id
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -1506,19 +1548,16 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// 自定义会话头名照该配置来：非空则测试请求也发这个头(值为一次性随机 session id，
 	// 见 TestConnection)。opencode zen 等强制要求 x-opencode-session 的端点，缺了它
 	// 直接 400，必须在测试路径上也带上，否则"对话通、测试 400"。
-	if req.SessionHeaderKey != nil {
-		cfg.SessionHeaderKey = *req.SessionHeaderKey
-	}
-	cfg.MaxTokens, cfg.MaxTokensField = req.MaxTokens, req.MaxTokensField
+	cfg.SessionHeaderKey = req.SessionHeaderKey
 	// API Key 解析优先级：表单输入 > 指定 profile 存的 key > 全局配置的 key。
 	// 已存 profile 的 key 不回传浏览器，所以测试已存配置时表单为空，需从 DB 取。
 	// 会话头名同理：表单未带时用已存 profile 的值兜底。
-	if req.ProfileID != nil && (cfg.APIKey == "" || req.SessionHeaderKey == nil) {
+	if req.ProfileID != nil && (cfg.APIKey == "" || cfg.SessionHeaderKey == "") {
 		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
 			if cfg.APIKey == "" {
 				cfg.APIKey = p.APIKey
 			}
-			if req.SessionHeaderKey == nil {
+			if cfg.SessionHeaderKey == "" {
 				cfg.SessionHeaderKey = p.SessionHeaderKey
 			}
 		}
@@ -1535,18 +1574,14 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// 重试参数【不】带进连接测试:测试有 30s 硬超时,把配置的重试次数/长间隔叠上去
 	// 只会让一个本来能用的端点测成"超时失败"。测试看的是"这个端点通不通",重试节奏
 	// 是跑起来之后的事。
-	test := agent.TestConnection
-	if req.TestTools {
-		test = agent.TestAgentConnection
-	}
-	lat, reply, err := test(r.Context(), cfg)
+	lat, reply, err := agent.TestConnection(r.Context(), cfg)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": redactPersonalError(err, cfg.APIKey)})
 		return
 	}
 	// 回传模型实际回复，让"测试通过"有据可查：看得见它确实说了话，而不只是 HTTP 200。
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "tools_verified": req.TestTools, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(strings.ReplaceAll(reply, cfg.APIKey, "[REDACTED]")),
+		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(strings.ReplaceAll(reply, cfg.APIKey, "[REDACTED]")),
 	})
 }
 
@@ -2021,6 +2056,7 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	s.refreshScopeMatcher(taskID)
 	writeJSON(w, 200, ts)
 }
 
@@ -2050,6 +2086,7 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "scope row not found")
 		return
 	}
+	s.refreshScopeMatcher(taskID)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -3498,6 +3535,11 @@ func (s *Server) settingsPayload() map[string]any {
 		// 实验功能:noa 模型驱动上下文压缩(默认关)。开启后平台接入的四类 agent 由 noa
 		// 接管上下文压缩,取代内置 compaction;每 run 读一次,对之后启动的 run 生效。
 		"noa_compaction": s.m.NoaCompactionEnabled(),
+		// 视觉模型：当前选中的 LLM profile id（0 = 未配置，analyze_media 不可用）。
+		"vision_profile_id": s.visionProfileID(),
+		// 判断模型：卡住（连续零增量 / 重复动作）时由它给出下一步策略。0 = 未配置，
+		// 此时引擎回退到通用换路径建议。
+		"advisor_profile_id": s.advisorProfileID(),
 		// 漏洞 IM 推送的全局项。渠道本身是独立资源，走 /api/notify/* 管理；
 		// 这里只放「作用于全部渠道」的三项。
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
@@ -3579,6 +3621,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NotifyEnabled    *bool   `json:"notify_enabled"`
 		NotifyBaseURL    *string `json:"notify_public_base_url"`
 		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
+		// 视觉模型：指向一个 LLM profile 的 id（0 = 关闭）。analyze_media 工具用它
+		// 分析图片/视频帧。即时生效（工具每次调用读一次）。
+		VisionProfile *int64 `json:"vision_profile_id"`
+		// 判断模型：指向一个 LLM profile 的 id（0 = 关闭）。运行被判定卡住时由它给出
+		// 下一步策略。即时生效（每次 consult 读一次）。
+		AdvisorProfile *int64 `json:"advisor_profile_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -3600,6 +3648,20 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 每 run 读的解析器,切换即时对之后启动的 run 生效,无需 applyLLM 重建。
 		if err := s.m.SetNoaCompaction(*req.NoaCompaction); err != nil {
 			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.VisionProfile != nil {
+		// 视觉模型：工具每次调用读一遍，改完即时生效。
+		if err := s.setVisionProfile(*req.VisionProfile); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	if req.AdvisorProfile != nil {
+		// 判断模型：每次 consult 读一遍，改完即时生效。
+		if err := s.setAdvisorProfile(*req.AdvisorProfile); err != nil {
+			writeErr(w, 400, err.Error())
 			return
 		}
 	}
