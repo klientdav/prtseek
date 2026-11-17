@@ -858,6 +858,24 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	pg := s.m.pg
 	maxTurns := s.agentMaxTurns(c.AgentKey)
 	maxDuration := time.Duration(s.agentRunSeconds(c.AgentKey)) * time.Second
+	// Triage runs until the task is actually finished, not until a clock expires.
+	//
+	// Measured on this install: 7 turns ended at 40.3-40.5 minutes — the 2400s
+	// budget plus wrap-up — and the triage role finished 97 turns normally against
+	// 35 that were cut short. A triage turn that is still mapping material at 40
+	// minutes has not failed; it is doing the job.
+	//
+	// Only triage. Every other role keeps its budget: a solver grinding a wrong
+	// hypothesis is exactly what the wall clock is there to stop, and the same
+	// install shows solvers ending at 40 minutes far more often than they should.
+	//
+	// Removing the budget would leave nothing that ends a wedged run, so Chat
+	// substitutes a progress watchdog for the unbounded case (agent/unproductive.go):
+	// the run may take as long as it keeps completing tool calls, and is cancelled
+	// after 20 minutes with none.
+	if c.AgentKey == "triage" {
+		maxTurns, maxDuration = 0, 0
+	}
 	webSearch := false
 	if a, err := pg.GetAgentByKey(c.AgentKey); err == nil && a != nil {
 		webSearch = a.WebSearch

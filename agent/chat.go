@@ -335,6 +335,20 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		// solely because this run reached the usual step or time budget.
 		maxTurns, maxDuration = 0, 0
 	}
+	// A run told to ignore its budget must also be able to STOP.
+	//
+	// MaxDuration is what ends a stuck run. Removing it without a replacement
+	// leaves the SDK's own backstops as the only ceiling (maxLoopIterations and
+	// whatever the provider does), which is not a budget an operator can reason
+	// about. So the wall clock is replaced, not dropped: the run keeps going as
+	// long as it keeps producing tool turns, and a watchdog cancels it after
+	// unproductiveBudget of pure model time with no progress.
+	unbounded := maxTurns == 0 && maxDuration == 0
+	if unbounded {
+		var stopWatch func()
+		ctx, stopWatch = withUnproductiveWatchdog(ctx, unproductiveBudget)
+		defer stopWatch()
+	}
 	// gate the global web-search opts by this agent's own flag.
 	ws := c.webSearch
 	if !webSearch {
@@ -484,10 +498,14 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// re-unlock skill-gated MCPs from prior Skill() calls in the reloaded history so
 	// revealed tools stay callable across the fresh session.
 	seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
+	// Wrap emit so completed tool results report progress to the watchdog. Wrapped
+	// here, not at the caller, because every chat path (web, child delegation,
+	// scheduler) goes through this one function.
+	report := progressReporter(ctx, emit)
 	text, reason, err := captureRunSession(ctx, s, message, func(r db.Activity) {
-		if emit != nil {
+		if report != nil {
 			r.Worker = agentKey
-			emit(r)
+			report(r)
 		}
 	})
 	return text, reason, err

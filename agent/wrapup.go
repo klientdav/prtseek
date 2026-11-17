@@ -23,12 +23,13 @@ var WrapupOverride func(agentKey string) (string, bool)
 // table. nil / ≤0 → the built-in per-agent default (wrapupTurnDefaults) is used.
 var WrapupMaxTurnsOverride func(agentKey string) (int, bool)
 
-// 内置默认收尾提示词,按 agent key 索引。worker 复用历史上硬编码的 settleWrapUpPrompt
-// (定义在 worker.go),planner/mainagent 各有一版;未命中的(自定义 agent)走通用兜底。
+// wrapupDefaults: 按 agent key 索引。worker 复用历史上硬编码的 settleWrapUpPrompt
+// (定义在 worker.go),planner/mainagent/triage 各有一版;未命中的(自定义 agent)走通用兜底。
 var wrapupDefaults = map[string]string{
 	"worker":    settleWrapUpPrompt,
 	"planner":   plannerWrapUpDefault,
 	"mainagent": mainAgentWrapUpDefault,
+	"triage":    triageWrapUpDefault,
 }
 
 // wrapupTurnDefaults: 各 agent 收尾阶段【自身】的轮数预算内置默认(可被后台 >0 覆盖)。
@@ -46,6 +47,16 @@ const plannerWrapUpDefault = "你本轮规划的步数即将用尽——注意�
 const mainAgentWrapUpDefault = "你的步数即将用尽,本次交互就要结束。不要再发起新的探索/操作。请**单独用一句话纯文本**向用户总结当前进展、关键结论,以及建议的下一步。"
 
 const genericWrapUpDefault = "你即将因预算耗尽被终止。请先把已完成但未落库的结果写回,再**单独用一句话纯文本**总结你做了什么、得到哪些关键结论(这句会作为本次运行的结果展示)。"
+
+// triageWrapUpDefault is used when a triage run is stopped for a reason OTHER than
+// its own budget — the progress watchdog, an operator stop, or a provider fault.
+//
+// Triage has no step or wall-clock budget (see server/conversations.go), so the
+// usual "your budget ran out" wording would be false and would teach the model to
+// wrap up early on the next run. It is told instead what actually matters: the
+// material inventory is the deliverable, so land it before stopping, and do not
+// read a stop as "the task is finished".
+const triageWrapUpDefault = "本轮被外部原因中止（不是你自己的预算用尽——Triage 没有步数或时长上限）。在停止前把**已经确认的材料事实**落库：附件结构/关键偏移/校验位置/已排除的方向，写入 research_record 或共享信息板。不要因为这次中断就把题目判定为「已盘点完毕」；下次继续时从这些记录接着走，而不是重新清点一遍。"
 
 // WrapupDefault returns the built-in default wrap-up prompt for an agent key —
 // used by the admin UI as the "restore default" value and empty-field placeholder.
