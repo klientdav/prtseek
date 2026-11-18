@@ -209,20 +209,34 @@ func chatWorkDirSpec(workDir string) string {
 // lessonsBlock, when non-empty, carries prior-task lessons injected into triage
 // (安全底座④); the host builds it from the challenge type once known — before
 // that, triage calls list_lessons itself.
+//
+// The ordering below is a cache decision, not a wording one. Prefix caching is
+// byte-prefix matching: the reusable region of a cache entry ends at the first
+// byte where two requests differ, so content placed BEFORE the role-specific
+// body survives a role switch and content placed after it does not.
+// CTFEvidencePriority and sharedEvidenceSpec are identical text for every CTF
+// role, so they go first — they become a common prefix shared by triage,
+// command, solver and writeup instead of being stranded behind ~7 characters of
+// "你是 CTF ". The rest of the order (role body → role method → dir spec) keeps
+// each role's own text contiguous, which is what makes consecutive turns within
+// one role stay fully cacheable.
 func chatSystem(agentKey, dataDir, workDir string, lessonsBlock ...string) string {
-	prompt := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
+	var prompt string
+	if ctfRoleMethod(agentKey) != "" {
+		prompt = CTFEvidencePriority + "\n\n" + sharedEvidenceSpec(agentKey) + "\n\n"
+	}
+	prompt += renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
 	if agentKey == "triage" {
 		prompt += "\n\n协作约定：材料足够时应调用 delegate_agent 将结构化材料清单交给 command；缺少题面时按附件反推，不能只用文字声称已经分工。" +
 			"\n混合题（Web+Pwn、Reverse+Crypto、Misc+渗透链）判定题型时**同时列出全部子题型与各自入口**（如『Web找转发接口 + 内网C++解码服务』），不要只报主题型——command 依赖这个清单拆接力段。" +
 			"\n派发给 command 时给**你实测到的客观事实**（文件清单、大小、魔数、返回值），不要给你的判断。判断会让 command 变成给你的猜测背书。"
 	}
 	if agentKey == "command" {
-		prompt += "\n\n协作约定：delegate_agents 派发跨题型接力段时，前段 Solver 的产物（协议格式、算法常量、泄漏地址、可达服务清单、chain_state.json）必须以路径+关键值写进后段任务书，禁止后段从零重推；长链题读工作目录 chain_state.json 从断点续派。" +
-			"\n\n" + CTFEvidencePriority + "\n\n" + ctfRoleMethod(agentKey)
-	} else if agentKey == "triage" || agentKey == "solver" || agentKey == "writeup" {
-		prompt += "\n\n" + CTFEvidencePriority + "\n\n" + ctfRoleMethod(agentKey)
+		prompt += "\n\n协作约定：delegate_agents 派发跨题型接力段时，前段 Solver 的产物（协议格式、算法常量、泄漏地址、可达服务清单、chain_state.json）必须以路径+关键值写进后段任务书，禁止后段从零重推；长链题读工作目录 chain_state.json 从断点续派。"
 	}
-	prompt += sharedEvidenceSpec(agentKey)
+	if m := ctfRoleMethod(agentKey); m != "" {
+		prompt += "\n\n" + m
+	}
 	for _, extra := range lessonsBlock {
 		prompt += extra
 	}

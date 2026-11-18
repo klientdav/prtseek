@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import type { LLMProfile, ModelHealth } from "@/lib/types";
 
@@ -79,7 +80,12 @@ export function ModelEditor({
         reasoning_effort: "",
         thinking_type: "",
         streaming: true,
-        pool_exclude: true,
+        // 轮询参与权是用户在别处显式设置过的可见策略，不属于"隐形修饰符"：这里
+        // 写死会让每次编辑都把它悄悄改回 true，故障转移链于是永远只剩激活配置
+        // 一个成员，len(members) < 2 使轮询整体退化为空操作。编辑既有配置时保留
+        // 原值；新建配置沿用历史默认（不作为故障转移目标），用户在轮询卡片里改。
+        pool_exclude: profile?.pool_exclude ?? true,
+        priority: profile?.priority ?? 0,
       });
       if (makeDefault || initial) await api.activateLLMProfile(String(saved.id));
       toast.success("模型配置已验证并保存");
@@ -365,9 +371,133 @@ export function ModelSettings() {
           )}
         </DialogContent>
       </Dialog>
+      <FailoverCard profiles={profiles} onChange={() => void load()} />
       <VisionModelCard profiles={profiles} />
       <AdvisorModelCard profiles={profiles} />
     </section>
+  );
+}
+
+// FailoverCard is the ONLY place llm_pool_enabled can be turned on.
+//
+// Why it needs a card at all: the whole failover chain (llmpool.Pool, circuit
+// breaker, per-profile health) shipped with no UI, so "轮询" could only ever be
+// switched on by writing the setting row by hand. The measured consequence was a
+// session that died three times on an upstream 503 while a healthy key sat unused
+// in the same install.
+//
+// The two switches are not equal:
+//   - enabled        — fail over when the GLOBAL active profile fails; this is the
+//                      switch people actually want, and its chain head is the
+//                      active profile.
+//   - bind_fallback  — also fail over when a conversation or agent was explicitly
+//                      pinned to a profile. Off by default on purpose: pinning is a
+//                      deliberate choice ("run this on that account"), so silently
+//                      answering from a different model would be worse than failing.
+function FailoverCard({ profiles, onChange }: { profiles: LLMProfile[]; onChange: () => void }) {
+  const [enabled, setEnabled] = React.useState(false);
+  const [bindFallback, setBindFallback] = React.useState(false);
+  const [saving, setSaving] = React.useState("");
+  React.useEffect(() => {
+    api
+      .settings()
+      .then((s) => {
+        setEnabled(s.llm_pool_enabled === true);
+        setBindFallback(s.llm_pool_bind_fallback === true);
+      })
+      .catch(() => undefined);
+  }, []);
+  async function patch(next: { llm_pool_enabled?: boolean; llm_pool_bind_fallback?: boolean }, which: string) {
+    setSaving(which);
+    try {
+      await api.setSettings(next);
+      if (next.llm_pool_enabled !== undefined) setEnabled(next.llm_pool_enabled);
+      if (next.llm_pool_bind_fallback !== undefined) setBindFallback(next.llm_pool_bind_fallback);
+      toast.success("已更新故障转移设置");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setSaving("");
+    }
+  }
+  async function toggleExclude(p: LLMProfile) {
+    try {
+      await api.saveLLMProfile({ ...p, id: Number(p.id), name: p.name, format: p.format, model: p.model, pool_exclude: !p.pool_exclude });
+      onChange();
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  }
+  // The chain is what the engine would actually walk, in order: the active profile
+  // first, then the rest by priority. A chain of one means failover is a no-op even
+  // when switched on — worth saying out loud rather than letting it silently no-op.
+  const usable = profiles.filter((p) => !p.pool_exclude || p.is_default);
+  return (
+    <div className="space-y-3 rounded-xl border p-4">
+      <div>
+        <h2 className="font-medium">故障转移（轮询）</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          当前配置不可用时（余额不足、key 失效、限流、上游 5xx），自动改用下一个配置重试。只有一个可用配置时本开关无效果——
+          至少要让两个配置参与，链才有第二条路可走。
+        </p>
+      </div>
+      <label className="flex items-start justify-between gap-4">
+        <span className="text-sm">
+          启用故障转移
+          <span className="mt-0.5 block text-xs text-muted-foreground">
+            作用于未显式指定模型的会话；激活配置为链首。
+          </span>
+        </span>
+        <Switch
+          checked={enabled}
+          disabled={saving !== ""}
+          onCheckedChange={(v) => void patch({ llm_pool_enabled: v }, "enabled")}
+        />
+      </label>
+      <label className="flex items-start justify-between gap-4">
+        <span className="text-sm">
+          绑定了指定配置的会话也回退
+          <span className="mt-0.5 block text-xs text-muted-foreground">
+            关闭时，手动选定某个配置的会话失败即失败，不会改用其他模型作答。
+          </span>
+        </span>
+        <Switch
+          checked={bindFallback}
+          disabled={saving !== "" || !enabled}
+          onCheckedChange={(v) => void patch({ llm_pool_bind_fallback: v }, "bind")}
+        />
+      </label>
+      <div className="space-y-2 border-t pt-3">
+        <p className="text-xs text-muted-foreground">
+          参与故障转移的配置（{usable.length} 个，按链序）。取消勾选后该配置不再作为备选，但仍可在会话里手动指定。
+        </p>
+        {profiles.map((p) => (
+          <label key={p.id} className="flex items-center justify-between gap-3 text-sm">
+            <span className="min-w-0 truncate">
+              {p.name}
+              <span className="ml-2 text-xs text-muted-foreground">{p.model}</span>
+              {p.is_default && <span className="ml-2 text-xs text-primary">链首</span>}
+            </span>
+            <span className="flex items-center gap-2">
+              {p.pool_exclude && !p.is_default && (
+                <span className="text-xs text-muted-foreground">已排除</span>
+              )}
+              <Switch
+                size="sm"
+                checked={!p.pool_exclude || p.is_default}
+                disabled={p.is_default}
+                onCheckedChange={() => void toggleExclude(p)}
+              />
+            </span>
+          </label>
+        ))}
+        {usable.length < 2 && (
+          <p className="text-xs text-amber-600 dark:text-amber-500">
+            只有 {usable.length} 个配置可用，现在打开故障转移也不会发生任何切换。
+          </p>
+        )}
+      </div>
+    </div>
   );
 }
 

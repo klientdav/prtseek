@@ -292,6 +292,29 @@ func (s *Server) personalConversationView(c *db.Conversation) personalConversati
 	return personalConversationView{Conversation: c, Mode: workflowMode(c.AgentKey), ReasoningEffort: p.ReasoningEffort, ResponseLanguage: p.ResponseLanguage, EffectiveModel: cfg.Model, EffectiveProfileID: id, EffectiveReasoningEffort: effort}
 }
 
+// personalPool decides which failover policy applies to a conversation that
+// reserves its own provider instead of reusing the global one.
+//
+// The distinction that matters is whether the profile was CHOSEN for this
+// conversation or merely inherited:
+//   - inherited from the global active profile (the no-pin, no-binding case) — the
+//     user never asked for this specific account, so a failure must fail over;
+//   - explicitly pinned on the conversation or bound to its agent — that is the
+//     user's deliberate choice, so it stays exclusive unless they opted into
+//     bind fallback.
+//
+// id is the profile personalProfileConfig resolved; 0 means it came from the
+// environment rather than the DB, which has no chain to build.
+func (s *Server) personalPool(id int64, prov llm.Provider, cfg agent.Config) llm.Provider {
+	if id == 0 {
+		return prov
+	}
+	if act, err := s.m.pg.ActiveProfile(); err == nil && act != nil && act.ID == id {
+		return s.poolForActive(id, prov, cfg)
+	}
+	return s.poolForBinding(id, prov, cfg)
+}
+
 func (s *Server) personalChatAgent(c *db.Conversation) *agent.ChatAgent {
 	cfg, id, ok := s.personalProfileConfig(c)
 	if !ok {
@@ -312,6 +335,13 @@ func (s *Server) personalChatAgent(c *db.Conversation) *agent.ChatAgent {
 	prov = agent.WithErrorCompaction(prov)
 	prov = agent.WithStreamRetry(prov, streamRetryAttemptsFor(cfg))
 	prov = llmrec.Wrap(prov, s.m.Database(), cfg.Model, "personal", cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
+	// 故障转移：这条路径此前完全绕开了 llmpool。CTF 的 triage/command/solver 全部
+	// 经 personalChatAgent 构建（resolveChatAgent 对 personal 或带 pin 的会话直接走
+	// 这里，委派子会话也一律走这里），所以“轮询开着”对实际跑的会话从未生效过——
+	// 上游 503 时整轮直接判死，而不是切到下一个配置。
+	// 解析到全局激活配置的走 poolForActive（其链条本就以它为头）；显式 pin/绑定
+	// 仍按 poolForBinding 的字面语义保持独占，除非用户打开 bind_fallback。
+	prov = s.personalPool(id, prov, cfg)
 	ca := agent.NewChatAgent(prov, cfg.Model, s.m.dir, transcript.NewStore(filepath.Join(s.m.dir, "transcripts")), cfg.CompactionWindow())
 	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	agent.SetWebFetchConfig(s.m.ProxyAddr(), s.m.ProxyCACert())

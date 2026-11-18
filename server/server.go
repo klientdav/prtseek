@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -29,6 +32,7 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // BuildVersion is the backend application version, injected from cmd/prtseek at
@@ -1088,7 +1092,7 @@ func (s *Server) Handler() http.Handler {
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (no JWT required; the optional Basic Auth gate wraps both). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := cors(s.requireAuth(mux))
+	api := charsetFallback(cors(s.requireAuth(mux)))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	root.Handle("/", s.webuiHandler())
@@ -4154,6 +4158,78 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- utils ---
+
+// charsetFallback re-decodes a request body that arrived as GBK/GB18030 instead
+// of UTF-8.
+//
+// Go's encoding/json does not reject invalid UTF-8 — it silently swaps each
+// malformed sequence for U+FFFD while decoding. A JSON body that was actually a
+// GBK document therefore parses "successfully" and persists mojibake that no
+// later stage can undo: valid two-byte GBK pairs like D6 BB become unrelated
+// legitimate runes (U+05BB), invalid ones collapse to U+FFFD, and the original
+// characters are gone. Observed in production: a Chinese challenge description
+// reached the model as '���� ELF ���', and the agent had to guess.
+//
+// Placing the conversion here rather than in decode() covers every handler,
+// including the ~35 that decode straight from r.Body and the SSE and upload
+// paths, since all of /api is wrapped. A body that is already valid UTF-8 is
+// passed through byte-for-byte, so this changes nothing for correct clients.
+//
+// It only touches object-shaped bodies: a valid UTF-8 JSON document always
+// starts with '{', so anything else (multipart uploads, raw binary, form posts,
+// empty bodies) is forwarded without being read.
+func charsetFallback(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body == nil || r.Method == http.MethodGet || r.Method == http.MethodHead {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// Buffering has to stop somewhere: a JSON body this large is not a
+		// message, and reading it would turn the middleware into a memory sink.
+		// Oversized bodies are left alone for the handler's own MaxBytesReader
+		// to reject.
+		if r.ContentLength > maxCharsetFallbackBytes {
+			next.ServeHTTP(w, r)
+			return
+		}
+		br := bufio.NewReader(r.Body)
+		// Whatever happens below, the bytes already pulled into the buffer must
+		// stay visible to the handler: a passthrough that dropped them would
+		// truncate the first bytes of the body.
+		r.Body = io.NopCloser(br)
+		head, err := br.Peek(1)
+		if err != nil || head[0] != '{' {
+			next.ServeHTTP(w, r)
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(br, maxCharsetFallbackBytes+1))
+		if err != nil || len(raw) > maxCharsetFallbackBytes {
+			// The body was larger than we are willing to buffer; re-stream the
+			// part already read ahead of whatever is left.
+			r.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(raw), r.Body), r.Body}
+			next.ServeHTTP(w, r)
+			return
+		}
+		if utf8.Valid(raw) {
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			next.ServeHTTP(w, r)
+			return
+		}
+		dec, decErr := simplifiedchinese.GB18030.NewDecoder().Bytes(raw)
+		if decErr == nil && utf8.Valid(dec) {
+			raw = dec
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		r.ContentLength = int64(len(raw))
+		r.Header.Set("Content-Length", strconv.Itoa(len(raw)))
+		next.ServeHTTP(w, r)
+	})
+}
+
+const maxCharsetFallbackBytes = 8 << 20
 
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
