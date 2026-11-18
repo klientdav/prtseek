@@ -196,6 +196,12 @@ func (s *Server) stopChildTool(parent *db.Conversation) actool.CoreTool {
 }
 
 // stopChild verifies the child really belongs to this parent, then cancels it.
+//
+// Before cancelling, the child's recent activity is checked for fresh evidence
+// (架构层): a parent's stall verdict is often minutes old, and children running a
+// long tool — or one that just broke through — have their new observations land in
+// conversation_activities continuously. The notice is advisory, not a veto: the
+// parent decides, but it decides on current facts rather than a stale digest.
 func (s *Server) stopChild(parent *db.Conversation, childID int64, reason string) (actool.Result, error) {
 	// Ownership check (架构层): a parent may only stop its own descendants — the
 	// child id arrives from model output, so it is untrusted.
@@ -221,21 +227,71 @@ func (s *Server) stopChild(parent *db.Conversation, childID int64, reason string
 		Summary: "被上游结束：" + oneLine(reason, 200),
 		Detail:  "上游 agent 通过 stop_child 结束了本次子会话。原因：" + reason + "\n已产生的事实、产物与共享观察全部保留。",
 	})
+	// Advisory freshness notice. Anything the child recorded in the last few
+	// minutes is shown so the parent knows what it is acting on — recent
+	// tool_result rows are new observations, and the parent's stall verdict may
+	// predate them. Computed before the running/finished branch so a parent that
+	// stops an already-finished child still sees what that child just found.
+	recent, recentN := s.recentChildEvidence(childID, 5*time.Minute, 3)
+
 	if cancel == nil {
 		// Finished already, or never started. Report the truth rather than
 		// pretending to have killed something.
-		return jsonResult(map[string]any{
+		res := map[string]any{
 			"conversation_id": childID,
 			"stopped":         false,
 			"note":            "该子会话当前没有在运行，无需结束。用 check_children 看它的最终结果。",
-		})
+		}
+		if recentN > 0 {
+			res["recent_evidence"] = recent
+		}
+		return jsonResult(res)
 	}
 	cancel(agent.AbortStoppedByParent)
-	return jsonResult(map[string]any{
+	note := "已发出结束信号。用 check_children 确认它变成 cancelled；已产出的事实和产物保留，可以直接换方向重派。"
+	res := map[string]any{
 		"conversation_id": childID,
 		"stopped":         true,
-		"note":            "已发出结束信号。用 check_children 确认它变成 cancelled；已产出的事实和产物保留，可以直接换方向重派。",
-	})
+		"note":            note,
+	}
+	if recentN > 0 {
+		res["recent_evidence"] = recent
+		res["note"] = note + fmt.Sprintf("结束前 5 分钟内它有 %d 条新记录（见 recent_evidence，事后可查）。", recentN)
+	}
+	return jsonResult(res)
+}
+
+// recentChildEvidence returns up to max one-line summaries of the child's most
+// recent tool_result/text activities within the window, newest first.
+func (s *Server) recentChildEvidence(childID int64, window time.Duration, max int) ([]string, int) {
+	rows, err := s.m.pg.Query(`SELECT kind, COALESCE(summary,''), COALESCE(detail,''), created_at
+	 FROM conversation_activities
+	 WHERE conversation_id=$1 AND kind IN ('tool_result','text') AND worker IS DISTINCT FROM '上游'
+	 ORDER BY id DESC LIMIT 40`, childID)
+	if err != nil {
+		return nil, 0
+	}
+	defer rows.Close()
+	cutoff := time.Now().Add(-window)
+	var out []string
+	for rows.Next() && len(out) < max {
+		var kind, summary, detail, created string
+		if rows.Scan(&kind, &summary, &detail, &created) != nil {
+			continue
+		}
+		if t, err := parseSQLiteTime(created); err != nil || t.Before(cutoff) {
+			continue
+		}
+		body := summary
+		if strings.TrimSpace(body) == "" {
+			body = detail
+		}
+		if strings.TrimSpace(body) == "" {
+			continue
+		}
+		out = append(out, kind+": "+oneLine(body, 160))
+	}
+	return out, len(out)
 }
 
 func (s *Server) snapshotChildren(parent *db.Conversation, only int64, limit int, d depth) (actool.Result, error) {
