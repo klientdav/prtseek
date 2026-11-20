@@ -123,7 +123,11 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	// result fingerprint three times, which a model that rewords its command dodges
 	// every time: measured zero stall blocks across this install, and the judgement
 	// model reached only through its manual tool.
-	if g.advisor != nil && g.timePressure != nil && explorationTools[ev.ToolName] {
+	//
+	// The probe check unwraps ExecuteExtraTool, so the CTF-specific analysis tools
+	// (inspect_binary / run_python / kali_exec / ...) trigger this too — they are how
+	// these runs actually explore.
+	if g.advisor != nil && g.timePressure != nil && advisorProbe(ev.ToolName, ev.Input) {
 		if stuck, due := g.timePressure.advisorDue(transcript.SessionIDFrom(ctx)); due {
 			if advice, ok := g.advisor.consult(ctx, ev.ToolName, stuck); ok {
 				g.record(ev.ToolName, "block", "advisor-time", cmd)

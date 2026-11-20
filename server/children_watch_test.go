@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -55,6 +57,21 @@ func TestDetachDeadlineForwardsCancellation(t *testing.T) {
 			t.Fatal("parent cancellation must propagate to the child")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestDetachDeadlineForwardsCTFRunDeadline(t *testing.T) {
+	parent, cancel := context.WithCancelCause(context.Background())
+	child, stop := detachDeadline(parent)
+	defer stop()
+	cancel(agent.AbortCTFRunDeadline)
+	select {
+	case <-child.Done():
+		if !errors.Is(context.Cause(child), agent.AbortCTFRunDeadline) {
+			t.Fatalf("child cause = %v, want CTF run deadline", context.Cause(child))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("CTF run deadline must stop delegated descendants")
 	}
 }
 

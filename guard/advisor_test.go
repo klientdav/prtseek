@@ -2,6 +2,7 @@ package guard
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -47,10 +48,12 @@ func TestAdvisorGateAppendsAdvice(t *testing.T) {
 
 // The same stall must not be re-consulted immediately: the advice is already in
 // the run's context, and re-asking spends the strong model on the same question.
+// A DIFFERENT decision point, however, is never refused on a count.
 func TestAdvisorGateRateLimits(t *testing.T) {
 	old := advisor.Resolver
 	advisor.Resolver = func(context.Context) (advisor.Config, bool) { return advisor.Config{Label: "m"}, true }
-	t.Cleanup(func() { advisor.Resolver = old })
+	t.Cleanup(func() { advisor.Resolver = old; advisor.ResetSessionsForTest() })
+	advisor.ResetSessionsForTest()
 
 	g := newAdvisorGate()
 	var calls int
@@ -67,6 +70,60 @@ func TestAdvisorGateRateLimits(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("consult called %d times, want 1", calls)
+	}
+}
+
+// No count cap: many consults in a row on different stalls all go through.
+func TestAdvisorGateHasNoCallCap(t *testing.T) {
+	old := advisor.Resolver
+	advisor.Resolver = func(context.Context) (advisor.Config, bool) { return advisor.Config{Label: "m"}, true }
+	t.Cleanup(func() { advisor.Resolver = old; advisor.ResetSessionsForTest() })
+	advisor.ResetSessionsForTest()
+
+	g := newAdvisorGate()
+	var calls int
+	g.consultFn = func(context.Context, advisor.Brief) advisor.Advice {
+		calls++
+		return advisor.Advice{Text: "策略"}
+	}
+	ctx := transcript.WithSessionID(context.Background(), "conv-cap")
+	for i := 0; i < 12; i++ {
+		// Distinct signatures: each is a different stuck action, so dedupe must
+		// not swallow any of them.
+		stall := "本次调用已被拦截。原因：`Bash` 第 " + itoa(i) + " 次结果指纹重复"
+		if _, ok := g.consult(ctx, "Bash", stall); !ok {
+			t.Fatalf("consult %d refused; there must be no count cap", i)
+		}
+	}
+	if calls != 12 {
+		t.Errorf("consult called %d times, want 12", calls)
+	}
+}
+
+// Deferred CTF tools count as probing: ExecuteExtraTool wrapping inspect_binary
+// must trigger, while reporting/control tools must not.
+func TestAdvisorProbeUnwrapsDeferredTools(t *testing.T) {
+	cases := []struct {
+		tool  string
+		input string
+		want  bool
+	}{
+		{"Bash", `{"command":"ls"}`, true},
+		{"inspect_binary", `{}`, true},
+		{"kali_exec", `{}`, true},
+		{"ExecuteExtraTool", `{"tool_name":"inspect_binary","params":{}}`, true},
+		{"ExecuteExtraTool", `{"tool_name":"run_python","params":{}}`, true},
+		{"ExecuteExtraTool", `{"tool_name":"check_children","params":{}}`, false},
+		{"ExecuteExtraTool", `{"tool_name":"verify_flag","params":{}}`, false},
+		{"share_evidence", `{}`, false},
+		{"hypothesis_ledger", `{}`, false},
+		{"delegate_agent", `{}`, false},
+		{"consult_advisor", `{}`, false},
+	}
+	for _, c := range cases {
+		if got := advisorProbe(c.tool, json.RawMessage(c.input)); got != c.want {
+			t.Errorf("advisorProbe(%s, %s) = %v, want %v", c.tool, c.input, got, c.want)
+		}
 	}
 }
 

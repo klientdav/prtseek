@@ -32,6 +32,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -72,14 +73,22 @@ func kaliSSH(ctx context.Context, command string) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, kaliTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, "ssh",
+		"-n",
 		"-i", kaliKey(),
 		"-o", "ConnectTimeout=8",
 		"-o", "StrictHostKeyChecking=accept-new",
 		kaliUser+"@"+kaliHost,
 		command)
 	out, err := cmd.CombinedOutput()
-	if runCtx.Err() != nil && err == nil {
-		return string(out), fmt.Errorf("SSH 执行超时（%s）", kaliTimeout)
+	return classifyKaliSSHResult(out, err, runCtx.Err())
+}
+
+func classifyKaliSSHResult(out []byte, err, contextErr error) (string, error) {
+	if errors.Is(contextErr, context.DeadlineExceeded) {
+		return string(out), fmt.Errorf("SSH 执行超时（%s）: %w", kaliTimeout, contextErr)
+	}
+	if errors.Is(contextErr, context.Canceled) {
+		return string(out), fmt.Errorf("SSH 执行已取消: %w", contextErr)
 	}
 	if err != nil && len(strings.TrimSpace(string(out))) == 0 {
 		return "", fmt.Errorf("SSH 连接失败（检查 Kali VM 是否开机）: %w", err)

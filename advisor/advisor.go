@@ -64,12 +64,16 @@ var EnrichBrief func(context.Context, Brief) Brief
 
 // ConsultSession is the shared entry point for automatic and manual consults.
 // Reserve before calling the provider so concurrent triggers cannot duplicate it.
+//
+// Admission is duplicate suppression only (see AllowQuestion): one in flight per
+// session, and the same question not re-asked within dedupeWindow. There is no
+// count limit — a run that needs judgement gets judgement.
 func ConsultSession(ctx context.Context, sessionID string, brief Brief) (Advice, bool) {
-	if !Enabled() || !Allow(sessionID) {
+	if !Enabled() || !AllowQuestion(sessionID, brief.StuckOn) {
 		return Advice{}, false
 	}
 	var adv Advice
-	defer func() { Record(sessionID, adv) }()
+	defer func() { RecordQuestion(sessionID, brief.StuckOn, adv) }()
 	if EnrichBrief != nil {
 		brief = EnrichBrief(ctx, brief)
 	}
@@ -300,37 +304,32 @@ func Note(a Advice, stuckOn string) string {
 	return b.String()
 }
 
-// --- per-run consult budget -------------------------------------------------
+// --- per-run consult admission ----------------------------------------------
 
-// The budget exists to stop an unbounded consult loop from turning a stuck run
-// into an expensive one. The first version was far too tight and, worse, counted
-// FAILED consults against the budget:
+// There is NO count limit on consults. An earlier version capped them at six per
+// session per 30 minutes, and that cap (plus a time-only cooldown) is what made
+// the judgement model fire rarely and then answer "冷却中或预算已用完": the operator
+// wants the strongest model consulted whenever the run needs judgement, and a
+// silently refused consult is worse than an expensive one.
 //
-//	measured: 8 stall triggers in one campaign → 3 consults, two of them the same
-//	conversation re-asking. A single provider 500 (gpt-6-luna "No available
-//	channel") exhausted that session's allowance, so every later stall fell back
-//	to the generic redirect with no indication that the configured judgement model
-//	had never actually answered.
+// What remains is duplicate suppression, not rationing:
 //
-// Rules now:
-//   - only a SUCCESSFUL consult spends budget (a failure costs the provider, not
-//     the run's chance to get advice later);
-//   - the cap is per session per window, not a lifetime total, so a long campaign
-//     can be advised more than twice;
-//   - the cooldown still prevents re-asking the same question with the same
-//     dossier.
+//   - ONE consult in flight per session (two concurrent triggers asking the same
+//     stuck run produce the same answer twice);
+//   - re-asking the SAME question within dedupeWindow is refused, because the
+//     advice is already in that run's context. A different question — a new
+//     decision point, a new conflict — is never refused.
 const (
-	budgetPerSession = 6
-	// budgetWindow is how long a session's spent budget is remembered. After it,
-	// the allowance replenishes — a run stuck at hour two deserves advice as much
-	// as one stuck at minute five.
-	budgetWindow = 30 * time.Minute
+	// stateTTL bounds how long an idle session's dedupe state is remembered. It
+	// is a memory bound, not an allowance: nothing expires into a refusal.
+	stateTTL = 30 * time.Minute
+	// dedupeWindow suppresses re-asking the same question with the same dossier.
+	dedupeWindow = 90 * time.Second
 )
 
 type state struct {
-	used     int
-	windowAt time.Time // when this window's counts started
 	lastAt   time.Time
+	lastKey  string // the question this session last got advice for
 	lastText string
 	inFlight bool
 }
@@ -340,18 +339,19 @@ var (
 	sessions = map[string]*state{}
 )
 
-// allow reports whether this session may consult now. A repeated consult
-// within cooldown is refused: the advice is already in the run's context
-// and re-asking the same question with the same dossier produces the same answer.
-const cooldown = 4 * time.Minute
+// Allow reports whether this session may consult now, ignoring question identity.
+func Allow(sessionID string) bool { return AllowQuestion(sessionID, "") }
 
-// Allow reports whether this session may consult now.
-func Allow(sessionID string) bool {
+// AllowQuestion reserves a consult slot for sessionID, refusing only when a
+// consult is already in flight or when the exact same question was answered
+// moments ago. It never refuses on a count: asking about a new decision point is
+// always admitted.
+func AllowQuestion(sessionID, question string) bool {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(sessions) > 512 {
 		for k, st := range sessions {
-			if !st.inFlight && time.Since(st.lastAt) > budgetWindow {
+			if !st.inFlight && time.Since(st.lastAt) > stateTTL {
 				delete(sessions, k)
 			}
 		}
@@ -361,47 +361,47 @@ func Allow(sessionID string) bool {
 	}
 	st := sessions[sessionID]
 	if st == nil {
-		st = &state{windowAt: time.Now()}
+		st = &state{}
 		sessions[sessionID] = st
 	}
 	if st.inFlight {
 		return false
 	}
-	if time.Since(st.windowAt) > budgetWindow {
-		// A new window: the allowance replenishes.
-		st.used = 0
-		st.windowAt = time.Now()
-	}
-	if st.used >= budgetPerSession {
-		return false
-	}
-	if time.Since(st.lastAt) < cooldown {
+	if question != "" && st.lastKey == question && time.Since(st.lastAt) < dedupeWindow {
 		return false
 	}
 	st.inFlight = true
 	return true
 }
 
-// Record books a consult against the session budget.
-//
-// Only a consultation that actually produced advice is charged. A failed call
-// (provider 5xx, timeout) must not consume the run's later chance to get advice —
-// that was the bug that left a whole campaign on the generic fallback text.
-func Record(sessionID string, adv Advice) {
+// Record releases the in-flight slot and remembers a successful answer so the
+// same question is not re-asked immediately.
+func Record(sessionID string, adv Advice) { RecordQuestion(sessionID, "", adv) }
+
+// RecordQuestion is Record plus the question identity used for dedupe.
+func RecordQuestion(sessionID, question string, adv Advice) {
 	mu.Lock()
 	defer mu.Unlock()
 	st := sessions[sessionID]
 	if st == nil {
-		st = &state{windowAt: time.Now()}
+		st = &state{}
 		sessions[sessionID] = st
 	}
 	st.inFlight = false
 	if adv.Fallback || strings.TrimSpace(adv.Text) == "" {
-		return // failures spend neither allowance nor successful-advice cooldown
+		return // a failure costs the provider, never the run's later chance at advice
 	}
 	st.lastAt = time.Now()
-	st.used++
+	st.lastKey = question
 	st.lastText = adv.Text
+}
+
+// ResetSessionsForTest clears per-session admission state. Test-only helper so a
+// case can start from an empty map without reaching into package internals.
+func ResetSessionsForTest() {
+	mu.Lock()
+	defer mu.Unlock()
+	sessions = map[string]*state{}
 }
 
 // ErrNotConfigured is returned by hosts that want to distinguish "no judgement model

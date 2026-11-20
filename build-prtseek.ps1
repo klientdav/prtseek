@@ -1,4 +1,6 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$BackendOnly)
+
+$ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath($PSScriptRoot)
 $workspacePrefix = $projectRoot.TrimEnd('\') + [IO.Path]::DirectorySeparatorChar
 $goPath = Join-Path $projectRoot '.dev/runtime/go/bin/go.exe'
@@ -9,7 +11,7 @@ if (!(Test-Path -LiteralPath $goPath -PathType Leaf)) {
     if (!$goCommand) { throw '请安装 Go 并加入 PATH，或放入 .dev/runtime/go/bin。' }
     $goPath = $goCommand.Source
 }
-if (!(Get-Command npm.cmd -ErrorAction SilentlyContinue)) { throw '未找到 npm.cmd，请先准备 Node.js 构建环境。' }
+if (!$BackendOnly -and !(Get-Command npm.cmd -ErrorAction SilentlyContinue)) { throw '未找到 npm.cmd，请先准备 Node.js 构建环境。' }
 
 $oldExport = [Environment]::GetEnvironmentVariable('NEXT_EXPORT', 'Process')
 $oldGoCache = [Environment]::GetEnvironmentVariable('GOCACHE', 'Process')
@@ -17,7 +19,8 @@ $oldGoModCache = [Environment]::GetEnvironmentVariable('GOMODCACHE', 'Process')
 $oldGoPath = [Environment]::GetEnvironmentVariable('GOPATH', 'Process')
 Push-Location -LiteralPath $projectRoot
 try {
-    Push-Location -LiteralPath (Join-Path $projectRoot 'web')
+    if (!$BackendOnly) {
+        Push-Location -LiteralPath (Join-Path $projectRoot 'web')
     try {
         & npm.cmd ci --cache (Join-Path $projectRoot '.dev/npm-cache')
         if ($LASTEXITCODE -ne 0) { throw '前端依赖安装失败。' }
@@ -56,6 +59,7 @@ try {
     }
     New-Item -ItemType Directory -Path $destinationPath -Force | Out-Null
     Get-ChildItem -LiteralPath $sourcePath -Force | Copy-Item -Destination $destinationPath -Recurse -Force
+    }
     $env:GOCACHE = Join-Path $projectRoot '.dev/gocache'
     $env:GOMODCACHE = Join-Path $projectRoot '.dev/gomodcache'
     $env:GOPATH = Join-Path $projectRoot '.dev/gopath'

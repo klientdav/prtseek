@@ -37,11 +37,9 @@ const (
 	// advisorClock is when the judgement model is consulted on elapsed time alone.
 	// It is deliberately earlier than the split nudge: advice first (it costs one
 	// call and may change the approach), splitting second.
-	advisorClock = 8 * time.Minute
+	advisorClock = 5 * time.Minute
 	// advisorReclock keeps a session from re-consulting on every call afterwards.
-	advisorReclock = 15 * time.Minute
-	// maxAdvisorConsults bounds time-triggered consults per session.
-	maxAdvisorConsults = 3
+	advisorReclock = 5 * time.Minute
 )
 
 // timePressureState is per session.
@@ -52,11 +50,11 @@ type timePressureState struct {
 	// split is set when the session has already delegated at least once after
 	// starting — a run that has already fanned out does not need the nudge again.
 	split bool
-	// lastAdvisor records the last time the judgement model was consulted (or
-	// attempted) for this session, and advisorTries bounds the attempts.
-	lastAdvisor  time.Time
-	advisorTries int
-	seen         time.Time
+	// lastAdvisor records the last time the judgement model was consulted for this
+	// session. There is no attempt cap: a long run may consult as often as the
+	// re-clock interval allows.
+	lastAdvisor time.Time
+	seen        time.Time
 }
 
 type timePressureGate struct {
@@ -158,6 +156,11 @@ func (t *timePressureGate) markSplit(sid string) {
 // this entire install the stall gate fired zero times and the judgement model was
 // reached only through the manual tool (4 calls). Elapsed time without advice is a
 // signal the model cannot dodge by rewording.
+//
+// The clock is stamped only when the consult is actually attempted (the caller
+// then reports whether it succeeded), so a provider failure cannot silently
+// consume the run's chances: at worst it delays the next attempt by the re-clock
+// interval.
 func (t *timePressureGate) advisorDue(sid string) (string, bool) {
 	if !t.enabled() {
 		return "", false
@@ -166,9 +169,6 @@ func (t *timePressureGate) advisorDue(sid string) (string, bool) {
 	defer t.mu.Unlock()
 	t.prune()
 	st := t.state(sid)
-	if st.advisorTries >= maxAdvisorConsults {
-		return "", false
-	}
 	elapsed := t.now().Sub(st.startedAt)
 	if elapsed < advisorClock {
 		return "", false
@@ -177,7 +177,6 @@ func (t *timePressureGate) advisorDue(sid string) (string, bool) {
 		return "", false
 	}
 	st.lastAdvisor = t.now()
-	st.advisorTries++
 	return "本题已持续 " + durText(elapsed) + "，期间没有向判断模型咨询过。", true
 }
 

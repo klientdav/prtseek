@@ -1,9 +1,9 @@
 @echo off
 rem ============================================================
 rem  prtseek local launcher (port 8789 / proxy 8790)
-rem  - ALWAYS kills every previously started prtseek.exe first
-rem  - builds once if .dev\prtseek.exe is missing (needs Go + Node)
-rem  - starts one clean instance and opens the browser
+rem  - rebuilds the Go backend from current sources using the Go cache
+rem  - requires Go; Node.js is only needed for a full UI build
+rem  - stops old instances before installing the rebuilt executable
 rem ============================================================
 setlocal enabledelayedexpansion
 chcp 65001 >nul
@@ -17,6 +17,20 @@ set "FFDIR=%USERPROFILE%\tools\ffmpeg\bin"
 if exist "%FFDIR%\ffmpeg.exe" (
     set "prtseek_FFMPEG_PATH=%FFDIR%\ffmpeg.exe"
     set "PATH=%FFDIR%;%PATH%"
+)
+
+rem --- build the backend from current sources using the existing Go cache ---
+echo [prtseek] building backend from current sources...
+if not exist "%ROOT%build-prtseek.ps1" (
+    echo [prtseek] build script missing, cannot start.
+    pause
+    exit /b 1
+)
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%ROOT%build-prtseek.ps1" -BackendOnly
+if errorlevel 1 (
+    echo [prtseek] build failed, cannot start.
+    pause
+    exit /b 1
 )
 
 rem ------------------------------------------------------------
@@ -51,24 +65,14 @@ rem fast restart can still hit "bind: address already in use".
 call :waitport %PORT%
 call :waitport %PROXY_PORT%
 
-rem --- check binary, build once if missing ---
-if not exist "!EXE!" (
-    echo [prtseek] binary not found: !EXE!
-    echo [prtseek] building once - requires Go 1.26+ and Node.js 22+ ...
-    if exist "!ROOT!build-prtseek.ps1" (
-        powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "!ROOT!build-prtseek.ps1"
-        if errorlevel 1 (
-            echo [prtseek] build failed, check Go / Node.js setup.
-            pause
-            exit /b 1
-        )
-        copy /y "!ROOT!.dev\prtseek-next.exe" "!EXE!" >nul
-    ) else (
-        echo [prtseek] build script missing, cannot start.
-        pause
-        exit /b 1
-    )
+copy /y "%ROOT%.dev\prtseek-next.exe" "%EXE%" >nul
+if errorlevel 1 (
+    echo [prtseek] could not install the freshly built executable.
+    pause
+    exit /b 1
 )
+
+rem --- Start the existing or freshly built binary ---
 
 echo [prtseek] starting: http://127.0.0.1:%PORT%/chat/  (Ctrl-C to stop)
 start "" "http://127.0.0.1:%PORT%/chat/"

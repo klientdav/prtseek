@@ -4,14 +4,127 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/harness"
 )
+
+func TestRunTriageUntilVerifiedContinuesThenStops(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	calls := 0
+	verified := false
+	var messages []string
+	err := runTriageUntilVerified(ctx, "initial", func() bool { return verified }, func(message string) (harness.TerminalReason, error) {
+		calls++
+		messages = append(messages, message)
+		if calls == 3 {
+			verified = true
+		}
+		return harness.ReasonCompleted, nil
+	}, nil)
+	if err != nil || calls != 3 {
+		t.Fatalf("err=%v calls=%d, want success after three runs", err, calls)
+	}
+	if messages[0] != "initial" || messages[1] == "initial" || messages[1] != messages[2] {
+		t.Fatalf("unexpected continuation messages: %#v", messages)
+	}
+}
+
+func TestRunTriageUntilVerifiedDoesNotRetryErrors(t *testing.T) {
+	want := fmt.Errorf("provider failed")
+	calls := 0
+	err := runTriageUntilVerified(context.Background(), "initial", func() bool { return false }, func(string) (harness.TerminalReason, error) {
+		calls++
+		return harness.ReasonModelError, want
+	}, nil)
+	if err != want || calls != 1 {
+		t.Fatalf("err=%v calls=%d, want original error and one run", err, calls)
+	}
+}
+
+func TestRunTriageUntilVerifiedRetriesInterruptedRun(t *testing.T) {
+	calls := 0
+	retries := 0
+	verified := false
+	err := runTriageUntilVerified(context.Background(), "initial", func() bool { return verified }, func(string) (harness.TerminalReason, error) {
+		calls++
+		if calls == 1 {
+			return harness.ReasonAbortedTools, errors.New("tool execution interrupted")
+		}
+		verified = true
+		return harness.ReasonCompleted, nil
+	}, func(attempt int, err error) {
+		retries++
+		if attempt != 1 || err.Error() != "tool execution interrupted" {
+			t.Fatalf("unexpected retry: attempt=%d err=%v", attempt, err)
+		}
+	})
+	if err != nil || calls != 2 || retries != 1 {
+		t.Fatalf("err=%v calls=%d retries=%d, want one retry then verified completion", err, calls, retries)
+	}
+}
+
+func TestRunTriageUntilVerifiedDoesNotRetryCancelledInterruption(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	err := runTriageUntilVerified(ctx, "initial", func() bool { return false }, func(string) (harness.TerminalReason, error) {
+		calls++
+		cancel()
+		return harness.ReasonAbortedTools, context.Canceled
+	}, nil)
+	if !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("err=%v calls=%d, want cancellation and no retry", err, calls)
+	}
+}
+
+func TestRunTriageUntilVerifiedCapsInterruptRetries(t *testing.T) {
+	calls := 0
+	var retries []int
+	want := errors.New("tool execution interrupted")
+	err := runTriageUntilVerified(context.Background(), "initial", func() bool { return false }, func(string) (harness.TerminalReason, error) {
+		calls++
+		return harness.ReasonAbortedStreaming, want
+	}, func(attempt int, _ error) { retries = append(retries, attempt) })
+	if err != want || calls != ctfTriageInterruptRetries+1 || len(retries) != ctfTriageInterruptRetries {
+		t.Fatalf("err=%v calls=%d retries=%v", err, calls, retries)
+	}
+}
+
+func TestRunTriageUntilVerifiedUsesOneDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	calls := 0
+	var deadline time.Time
+	err := runTriageUntilVerified(ctx, "initial", func() bool { return false }, func(string) (harness.TerminalReason, error) {
+		calls++
+		got, ok := ctx.Deadline()
+		if !ok {
+			t.Fatal("triage context must have a hard deadline")
+		}
+		if calls == 1 {
+			deadline = got
+		} else if !got.Equal(deadline) {
+			t.Fatalf("deadline reset across continuations: %v != %v", got, deadline)
+		}
+		if calls == 1 {
+			time.Sleep(70 * time.Millisecond)
+		} else {
+			<-ctx.Done()
+		}
+		return harness.ReasonAbortedTools, ctx.Err()
+	}, nil)
+	if !errors.Is(err, context.DeadlineExceeded) || calls != 2 {
+		t.Fatalf("err=%v calls=%d, want shared deadline after second run", err, calls)
+	}
+}
 
 func TestWorkflowEntryDefaultsToTriageAndKeepsSelectedAgent(t *testing.T) {
 	for _, v := range [][3]string{{"", "", "triage"}, {"ctf", "command", "command"}, {"ctf", "solver", "solver"}} {

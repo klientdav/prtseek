@@ -23,11 +23,8 @@ func TestCTFSessionToolsPresentForEverySolverRole(t *testing.T) {
 				t.Errorf("%s: %s missing from session tools", key, want)
 			}
 		}
-		if key != "triage" && !names["verify_flag"] {
-			t.Errorf("%s: verify_flag missing (only triage is exempt)", key)
-		}
-		if key == "triage" && names["verify_flag"] {
-			t.Errorf("triage should not carry verify_flag")
+		if !names["verify_flag"] {
+			t.Errorf("%s: verify_flag missing", key)
 		}
 	}
 }

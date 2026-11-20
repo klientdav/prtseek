@@ -17,12 +17,14 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sidequestion"
+	"github.com/Autumn-27/norma/harness"
 )
 
 const (
 	maxConversationRequestBytes  = 64 << 10
 	maxConversationAgentKeyRunes = 120
 	maxConversationTitleRunes    = 200
+	ctfTriageRunBudget           = 120 * time.Minute
 )
 
 func decodeConversationRequest(w http.ResponseWriter, r *http.Request, value any) bool {
@@ -749,6 +751,11 @@ func (s *Server) conversationRunContext(id int64, busyKey string) (context.Conte
 }
 
 func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string) {
+	if c.AgentKey == "triage" {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeoutCause(ctx, ctfTriageRunBudget, agent.AbortCTFRunDeadline)
+		defer stop()
+	}
 	// Bound the number of DISTINCT live delegation roots.
 	//
 	// Per-parent wave width (delegationWaveWidth) caps one level; this caps the
@@ -889,16 +896,74 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	// On a manual stop ctx is cancelled; Chat already emits a clean "已手动停止"
 	// step, so skip the raw-error entry — only surface genuine failures.
 	ca = ca.WithExtraTools(s.conversationTools(c))
-	if _, _, err := ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
-		finishReason = err.Error()
-		if ctx.Err() == nil {
+	chat := func(message string) (harness.TerminalReason, error) {
+		_, reason, err := ca.Chat(ctx, c.AgentKey, sessionID, message, maxTurns, maxDuration, webSearch, emit)
+		if err != nil && ctx.Err() == nil {
 			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
 				Summary: "（出错：" + err.Error() + "）", Detail: err.Error()})
 		}
+		return reason, err
+	}
+	if c.AgentKey == "triage" {
+		err := runTriageUntilVerified(ctx, msg, func() bool {
+			return s.verifiedFlagInTree(c.ID) != ""
+		}, chat, func(attempt int, err error) {
+			message := fmt.Sprintf("Triage 执行中断，将在同一会话中退避后重试（第 %d 次）：%v", attempt, err)
+			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", Summary: message, Detail: message})
+		})
+		if err != nil {
+			finishReason = err.Error()
+		} else {
+			finishStatus, finishReason = "completed", ""
+		}
+	} else if _, err := chat(msg); err != nil {
+		finishReason = err.Error()
 	} else {
 		finishStatus, finishReason = "completed", ""
 	}
 	_ = pg.TouchConversation(c.ID)
+}
+
+const (
+	ctfTriageInterruptRetries = 2
+	ctfTriageRetryBackoff     = 3 * time.Second
+)
+
+func runTriageUntilVerified(ctx context.Context, initialMessage string, verified func() bool, chat func(string) (harness.TerminalReason, error), onRetry func(int, error)) error {
+	message := initialMessage
+	interruptRetries := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if verified() {
+			return nil
+		}
+		reason, err := chat(message)
+		if err != nil {
+			if ctx.Err() != nil || (reason != harness.ReasonAbortedTools && reason != harness.ReasonAbortedStreaming) || interruptRetries >= ctfTriageInterruptRetries {
+				return err
+			}
+			interruptRetries++
+			if onRetry != nil {
+				onRetry(interruptRetries, err)
+			}
+			timer := time.NewTimer(ctfTriageRetryBackoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		if verified() {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		message = "继续处理这道题：先检查委派树中子会话的最新状态、证据和候选结果；未 verified=true 前不能结束。选择一个尚未验证且最有信息增益的下一步，继续分析、调整或补充委派，并用 verify_flag 校验真实候选。避免重复已失败的路线。"
+	}
 }
 
 // triggerBehavior is an agent's cached P3 trigger post-processing策略 (see the

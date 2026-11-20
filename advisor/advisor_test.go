@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -134,24 +135,43 @@ func TestConsultErrorIsNonFatal(t *testing.T) {
 	}
 }
 
-// The consult budget must stop a stuck run from spending the strong model
-// repeatedly on the same session.
-func TestConsultBudgetPerSession(t *testing.T) {
-	old := sessions
-	sessions = map[string]*state{}
-	t.Cleanup(func() { sessions = old })
+// The same question must not be re-asked immediately — the advice is already in
+// the run's context — but a DIFFERENT question is admitted at once, and there is
+// no count limit.
+func TestConsultAdmissionIsDedupeOnly(t *testing.T) {
+	ResetSessionsForTest()
+	t.Cleanup(ResetSessionsForTest)
 
-	if !Allow("s1") {
+	if !AllowQuestion("s1", "该走哪条路？") {
 		t.Fatal("first consult must be allowed")
 	}
-	Record("s1", Advice{Text: "a"})
-	// Immediately again: refused (cooldown).
-	if Allow("s1") {
-		t.Error("a second consult inside the cooldown must be refused")
+	RecordQuestion("s1", "该走哪条路？", Advice{Text: "a"})
+	// Same question inside the dedupe window: refused.
+	if AllowQuestion("s1", "该走哪条路？") {
+		t.Error("re-asking the same question immediately must be refused")
 	}
+	// Different question: admitted, no count involved.
+	if !AllowQuestion("s1", "这个偏移怎么算？") {
+		t.Error("a new question must never be refused")
+	}
+	RecordQuestion("s1", "这个偏移怎么算？", Advice{Text: "b"})
 	// A different session is unaffected.
-	if !Allow("s2") {
-		t.Error("other sessions must have their own budget")
+	if !AllowQuestion("s2", "该走哪条路？") {
+		t.Error("other sessions must have their own dedupe state")
+	}
+}
+
+// There is no count limit: many successful consults in one session all go through.
+func TestConsultHasNoCountLimit(t *testing.T) {
+	ResetSessionsForTest()
+	t.Cleanup(ResetSessionsForTest)
+
+	for i := 0; i < 25; i++ {
+		q := "question-" + string(rune('a'+i%26)) + "-" + strconv.Itoa(i)
+		if !AllowQuestion("s-many", q) {
+			t.Fatalf("consult %d refused; there must be no count limit", i)
+		}
+		RecordQuestion("s-many", q, Advice{Text: "advice"})
 	}
 }
 
@@ -166,65 +186,46 @@ func TestNoteFramesAdviceAsDirective(t *testing.T) {
 	}
 }
 
-// A FAILED consult must not spend the session's budget.
+// A FAILED consult must never block the next attempt, and must not be remembered
+// as an answered question.
 //
 // Measured: the configured judgement model returned "No available channel for
 // model gpt-6-luna" on its first call. That failure consumed the session's
 // allowance, so all 5 later stall triggers fell back to the generic redirect —
 // with nothing indicating the strong model had never answered once.
-func TestFailedConsultDoesNotSpendBudget(t *testing.T) {
-	oldSessions := sessions
-	sessions = map[string]*state{}
-	t.Cleanup(func() { sessions = oldSessions })
+func TestFailedConsultDoesNotBlockLaterAttempts(t *testing.T) {
+	ResetSessionsForTest()
+	t.Cleanup(ResetSessionsForTest)
 
-	// A failure is recorded but must not consume allowance.
-	Record("s-fail", Advice{Fallback: true, Text: "generic fallback"})
-	// Immediately after, a success is still possible: the cooldown is the only gate
-	// and it is measured from the last attempt, so advance past it.
-	mu.Lock()
-	if st := sessions["s-fail"]; st != nil {
-		st.lastAt = time.Now().Add(-2 * cooldown)
+	// A failure releases the in-flight slot and records nothing.
+	if !AllowQuestion("s-fail", "同一个问题") {
+		t.Fatal("first attempt must be admitted")
 	}
-	mu.Unlock()
-	if !Allow("s-fail") {
-		t.Fatal("a failed consult must not exhaust the session budget")
+	RecordQuestion("s-fail", "同一个问题", Advice{Fallback: true, Text: "generic fallback"})
+	if !AllowQuestion("s-fail", "同一个问题") {
+		t.Fatal("a failed consult must not block re-asking the same question")
 	}
-	// A SUCCESS does spend it.
-	Record("s-fail", Advice{Text: "real advice"})
-	mu.Lock()
-	st := sessions["s-fail"]
-	used := st.used
-	st.lastAt = time.Now().Add(-2 * cooldown)
-	mu.Unlock()
-	if used != 1 {
-		t.Errorf("successful consult should spend one unit, got %d", used)
+	// A SUCCESS is what makes the question dedupe.
+	RecordQuestion("s-fail", "同一个问题", Advice{Text: "real advice"})
+	if AllowQuestion("s-fail", "同一个问题") {
+		t.Error("after real advice, the same question should dedupe briefly")
 	}
 }
 
-// The allowance replenishes after the window, so a long campaign can be advised
-// more than twice.
-func TestBudgetReplenishesAfterWindow(t *testing.T) {
-	oldSessions := sessions
-	sessions = map[string]*state{}
-	t.Cleanup(func() { sessions = oldSessions })
+// Admission state expires only to bound memory: an old successful question is
+// admitted again once the dedupe window has passed.
+func TestDedupeExpires(t *testing.T) {
+	ResetSessionsForTest()
+	t.Cleanup(ResetSessionsForTest)
 
-	for i := 0; i < budgetPerSession; i++ {
-		Record("s-long", Advice{Text: "advice"})
+	if !AllowQuestion("s-old", "老问题") {
+		t.Fatal("first attempt must be admitted")
 	}
+	RecordQuestion("s-old", "老问题", Advice{Text: "advice"})
 	mu.Lock()
-	st := sessions["s-long"]
-	// Exhausted right now.
+	sessions["s-old"].lastAt = time.Now().Add(-2 * dedupeWindow)
 	mu.Unlock()
-	if Allow("s-long") {
-		t.Fatal("budget should be exhausted inside the window")
+	if !AllowQuestion("s-old", "老问题") {
+		t.Error("after the dedupe window the same question must be admitted again")
 	}
-	mu.Lock()
-	sessions["s-long"].windowAt = time.Now().Add(-2 * budgetWindow)
-	sessions["s-long"].lastAt = time.Now().Add(-2 * cooldown)
-	sessions["s-long"].used = budgetPerSession
-	mu.Unlock()
-	if !Allow("s-long") {
-		t.Fatal("the allowance must replenish after the window — a run stuck at hour two deserves advice too")
-	}
-	_ = st
 }

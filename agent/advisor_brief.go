@@ -220,7 +220,7 @@ func NewConsultAdvisorTool() actool.CoreTool {
 			}
 			adv, ok := consultAdvisorForStall(ctx, advisor.Brief{StuckOn: in.Question, Evidence: in.Evidence})
 			if !ok {
-				return jsonResult(map[string]any{"consulted": false, "reason": "判断调用进行中、冷却中或预算已用完"})
+				return jsonResult(map[string]any{"consulted": false, "reason": "另一次判断调用正在进行，或同一问题刚刚问过；稍等重试或换个问题即可"})
 			}
 			return jsonResult(map[string]any{"consulted": !adv.Fallback, "fallback": adv.Fallback, "advice": adv.Text, "model": adv.Model})
 		})

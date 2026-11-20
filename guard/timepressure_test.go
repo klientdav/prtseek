@@ -173,8 +173,10 @@ func TestAdvisorFiresOnElapsedTime(t *testing.T) {
 	}
 }
 
-// Time-triggered consults are bounded per session.
-func TestAdvisorTimeTriggerIsBounded(t *testing.T) {
+// Time-triggered consults have NO count cap: a long run may be advised as often
+// as the re-clock interval allows. The operator asked for the judgement model to
+// be consulted whenever it is needed, not a fixed ration.
+func TestAdvisorTimeTriggerHasNoCountCap(t *testing.T) {
 	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.Local)
 	g := newTimePressureGate()
 	g.delegateTool = "delegate_agent"
@@ -183,13 +185,32 @@ func TestAdvisorTimeTriggerIsBounded(t *testing.T) {
 	now = now.Add(advisorClock)
 
 	hits := 0
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 20; i++ {
 		if _, due := g.advisorDue("adv2"); due {
 			hits++
 		}
 		now = now.Add(advisorReclock + time.Second)
 	}
-	if hits != maxAdvisorConsults {
-		t.Errorf("consults = %d, want %d", hits, maxAdvisorConsults)
+	if hits != 20 {
+		t.Errorf("consults = %d, want 20 (no cap)", hits)
+	}
+}
+
+// The first consult happens at the hard-challenge threshold, not later: advice
+// earns its call before the split nudge does.
+func TestAdvisorFiresNoLaterThanFiveMinutes(t *testing.T) {
+	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.Local)
+	g := newTimePressureGate()
+	g.delegateTool = "delegate_agent"
+	g.nowFn = clampNow(&now)
+	g.startSession("adv3")
+
+	now = now.Add(4*time.Minute + 59*time.Second)
+	if _, due := g.advisorDue("adv3"); due {
+		t.Fatal("must not consult before five minutes")
+	}
+	now = now.Add(time.Second)
+	if _, due := g.advisorDue("adv3"); !due {
+		t.Fatal("must consult at five minutes")
 	}
 }

@@ -37,6 +37,41 @@ func TestAppendClueMarkdownAccumulates(t *testing.T) {
 	}
 }
 
+func TestVerifiedFlagInTreeFindsNestedChild(t *testing.T) {
+	s := newTreeServer(t)
+	pg := s.m.pg
+	root, err := pg.CreateConversation("triage", "root", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, err := pg.CreateConversation("command", "command", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := pg.CreateConversation("solver", "solver", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM conversations WHERE id=$1`, root.ID) })
+	for _, edge := range [][2]int64{{root.ID, command.ID}, {command.ID, child.ID}} {
+		if _, err := pg.Exec(`INSERT INTO conversation_delegations(parent_id,child_id,state) VALUES($1,$2,'completed')`, edge[0], edge[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pg.AppendConvActivity(child.ID, db.Activity{Kind: "tool_result", Tool: "verify_flag", Detail: `{"verified":false,"flag":"flag{candidate}"}`}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.verifiedFlagInTree(root.ID); got != "" {
+		t.Fatalf("candidate must not end triage, got %q", got)
+	}
+	if _, err := pg.AppendConvActivity(child.ID, db.Activity{Kind: "tool_result", Tool: "verify_flag", Detail: `{"verified":true,"flag":"flag{confirmed}"}`}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.verifiedFlagInTree(root.ID); got != "flag{confirmed}" {
+		t.Fatalf("nested verified flag = %q", got)
+	}
+}
+
 // The verified flag a conversation recorded is readable by the host, so a parent
 // can learn its child's answer without parsing prose.
 func TestVerifiedFlagOf(t *testing.T) {
@@ -71,4 +106,3 @@ func TestVerifiedFlagOf(t *testing.T) {
 		t.Errorf("unverified flag leaked as verified: %q", got)
 	}
 }
-

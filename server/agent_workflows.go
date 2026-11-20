@@ -657,6 +657,39 @@ func (s *Server) executeChild(run *delegationRun) actool.Result {
 	return r
 }
 
+func (s *Server) verifiedFlagInTree(rootID int64) string {
+	if s.m.pg == nil {
+		return ""
+	}
+	rows, err := s.m.pg.Query(`WITH RECURSIVE tree(id) AS (
+		SELECT $1
+		UNION
+		SELECT d.child_id FROM conversation_delegations d JOIN tree t ON d.parent_id=t.id
+	)
+	SELECT id FROM tree`, rootID)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	if rows.Err() != nil {
+		return ""
+	}
+	rows.Close()
+	for _, id := range ids {
+		if flag := s.verifiedFlagOf(id); flag != "" {
+			return flag
+		}
+	}
+	return ""
+}
+
 // verifiedFlagOf reports the flag a conversation actually verified, read from the
 // persisted verify_flag tool result. Returns "" when it never verified one.
 func (s *Server) verifiedFlagOf(convID int64) string {

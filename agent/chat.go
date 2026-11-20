@@ -272,7 +272,7 @@ func CTFSessionTools(agentKey string) []actool.CoreTool {
 		out = append(out, tNewToolSetLessons()...)
 	}
 	// verify_flag：flag 候选显式校验，防「看到 flag 形状的字符串就当拿到 flag」。
-	if agentKey != "triage" {
+	if ctfRoleMethod(agentKey) != "" {
 		out = append(out, tNewFlagVerifier())
 	}
 	// analyze_media：图片/视频交给视觉模型读。这是模态缺口的唯一正解，且
@@ -362,7 +362,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// long as it keeps producing tool turns, and a watchdog cancels it after
 	// unproductiveBudget of pure model time with no progress.
 	unbounded := maxTurns == 0 && maxDuration == 0
-	if unbounded {
+	if unbounded || agentKey == "triage" {
 		var stopWatch func()
 		ctx, stopWatch = withUnproductiveWatchdog(ctx, unproductiveBudget)
 		defer stopWatch()

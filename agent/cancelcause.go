@@ -65,6 +65,8 @@ var (
 		"用户暂停任务时，正在运行的主 Agent 对话也被同步取消。已经产生的活动记录会保留；恢复任务后不会自动重放本轮消息")
 	AbortChatTurnFinished = cause("chat_turn_finished", "本轮对话已正常结束并释放 context",
 		"本轮对话已正常结束，服务端正在释放该轮 context 资源。这不是运行中断；若它出现在中断消息中，说明取消与收场事件发生了竞态")
+	AbortCTFRunDeadline = cause("ctf_run_deadline", "CTF 解题运行达到 120 分钟上限",
+		"CTF 解题运行已达到 120 分钟硬上限，未验证的结论不能视为已解出；请依据已保存的证据报告当前阻塞点")
 
 	// Process-level and per-run hard backstop.
 	AbortShutdown = cause("shutdown", "后端进程正在关闭",
