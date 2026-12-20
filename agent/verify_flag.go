@@ -104,7 +104,7 @@ func (t *ToolSet) verifyFlag() actool.CoreTool {
 				reason = "与题目给出的已知 flag 完全一致"
 			case expected != "":
 				status = "candidate"
-				reason = "与题目给出的已知 flag 不一致（题目已知 flag 为 " + expected + "）；说明本次解题还有缺口，回去继续解，不要猜变体"
+				reason = "与题目给出的已知 flag 不一致；请重新核对候选的来源和证据，不要猜变体"
 			default:
 				status = "candidate"
 				reason = "格式校验通过；题目未给出已知 flag，无法做全等比对。**这只是候选**：请在原路径上独立复现一次取得相同字符串，或提交平台由判定决定；不要据此宣布解出"

@@ -54,6 +54,11 @@ var eagerTools = map[string]bool{
 	// reported it as "not in the direct tool list", found OCR/ls/strings first, and
 	// never went back for it. Modality is a decision point, not a long tail.
 	"analyze_media": true,
+	// challenge_fingerprint is the direction decision that follows material
+	// identification. Same argument as analyze_media: it is called once, early,
+	// and its whole value is preventing a wrong first path — a tool the model has
+	// to search for before the first move will be skipped in favour of Bash.
+	"challenge_fingerprint": true,
 	// kali_exec opens the only Linux execution environment this install has. The
 	// two elfstudy failures happened because the model never believed Linux was
 	// reachable; a deferred tool reads as "probably not for me". It stays eager

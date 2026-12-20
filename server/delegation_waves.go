@@ -32,8 +32,33 @@ package server
 
 import (
 	"context"
+	"errors"
+	"log"
 	"sync"
+	"time"
 )
+
+const queueWaitLogThreshold = 100 * time.Millisecond
+
+func logSlotWait(conversationID, rootID int64, slot string) func(error) {
+	start := time.Now()
+	return func(err error) {
+		elapsed := time.Since(start)
+		if err == nil && elapsed < queueWaitLogThreshold {
+			return
+		}
+		state := "admitted"
+		switch {
+		case errors.Is(err, context.Canceled):
+			state = "canceled"
+		case errors.Is(err, context.DeadlineExceeded):
+			state = "deadline_exceeded"
+		case err != nil:
+			state = "failed"
+		}
+		log.Printf("[conversation-queue] conversation=%d root=%d slot=%s state=%s wait_ms=%d", conversationID, rootID, slot, state, elapsed.Milliseconds())
+	}
+}
 
 const (
 	// delegationWaveWidth is how many children of ONE parent may run at the same

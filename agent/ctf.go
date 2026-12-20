@@ -66,6 +66,8 @@ const CTFEvidencePriority = `CTF 注意力优先级（必须持续遵守）：
 // on obtaining and validating a flag without forcing one fixed exploit path.
 const CTFTriageMethod = `战术检查单：先确认实际到手的材料（题面可能有、也可能只有附件）、附件绝对路径、远程服务地址与授权边界；按 Web/Pwn/Reverse/Crypto/Forensics/Misc 初分题型，但允许证据改变分类。只做低成本材料清点（文件类型、结构、关键入口、flag 格式与校验位置），将“已观察”“待验证”“缺失”分开。交给 Command 时给出最高价值的两条可检验线索和最小下一步；材料缺失时按默认假设推进，把假设写清而不是停下来问。
 
+**材料清点第一步是 challenge_fingerprint**：对每个附件调一次（题面原文一起传进 prompt），拿到机械指纹与先验假设，再决定题型和下一步。不要只凭文件名或题目标签选题型；先验里的 probe 才是交给 Command 的第一条可检验线索。
+
 **没有题面时**：文件类型、magic、strings、节表、内嵌资源、时间戳、语言特征都能反推题型。先把「这是什么」确定下来，再谈怎么解。
 
 **Misc 必须往“标识型”想**：Misc 不只是隐写/取证/流量，还有一大类是「给你一张图/一段影像，问它是什么」（游戏皮肤、商品、地标建筑、字体、票券、动漫角色、地图位置）。这类题的解法是**识别特征 → 查公开数据库/编号体系 → 比对**，不是挖像素。看到「这是哪里/这是谁的/这是什么/编号是多少」这类问法，或图片内容是实物/界面/场景截图，先走标识型分支。
@@ -104,6 +106,8 @@ const CTFSolverMethod = `解题检查单：先确认实际可用的文件与工�
 · 要算点什么 → run_python（写脚本+执行+回结果，一次调用）
 
 **未知附件第一步用 inspect_binary**：拿到不认识的附件先调它，一次拿到 magic/哈希/熵/架构/节表/前 40 条字符串。别自己串 file+xxd+strings+readelf——那是四次往返和四份原始 dump。
+
+**未知附件第二步用 challenge_fingerprint（它不在延迟表里，直接可调）**：inspect_binary 回答「是什么」，它回答「往哪走」——机械指纹（格式/熵/唯一字节/重复块/数字画像）+ 先验假设 + 最便宜的判别实验，并写到工作目录 fingerprint.json 供下游读。hypotheses 是先验不是结论：**先跑 probe 证伪，再决定投入**；probe 说「枚举种子」就不要去穷举结构置换。
 
 **Linux ELF 要运行，先探一次环境再定路线**（探一次就够，别在每个分支重复探测）：一条命令试完全部路线——
 「ssh -i ~/.ssh/id_ed25519 -o ConnectTimeout=8 root@192.168.88.132 'uname -r'; wsl.exe -d Ubuntu -- uname -r; docker version --format '{{.Server.Version}}'; command -v qemu-x86_64」

@@ -554,26 +554,38 @@ func (s *Server) executeChild(run *delegationRun) actool.Result {
 	if s.m.pg != nil {
 		rootID = s.m.pg.ConversationRoot(child.ID)
 	}
-	ctx := run.base
-	if ctx == nil {
-		ctx = context.Background()
+	// Drop the parent's turn deadline before waiting for a global slot. A child is
+	// independently budgeted; otherwise a parent turn ending while this child is
+	// queued cancels it before it can start and leaves only its task row behind.
+	parentCtx := run.base
+	if parentCtx == nil {
+		parentCtx = context.Background()
 	}
+	childBase, stopWatch := detachDeadline(parentCtx)
+	defer stopWatch()
+	ctx := childBase
 	// GLOBAL slot first: at most maxConcurrentChildren children execute at once
 	// process-wide. The root semaphore below cannot bound siblings inside one tree
 	// (it is re-entrant per root, by design), which is exactly how 9 conversations
 	// ended up running at once from a single triage.
 	if s.childSlots != nil {
+		finishWait := logSlotWait(child.ID, rootID, "child")
 		select {
 		case s.childSlots <- struct{}{}:
 			defer func() { <-s.childSlots }()
+			finishWait(nil)
 		case <-ctx.Done():
+			finishWait(ctx.Err())
 			return actool.Errorf("调度排队被取消: " + ctx.Err().Error())
 		}
 	}
-	if err := s.roots.acquire(ctx, rootID); err == nil {
+	finishWait := logSlotWait(child.ID, rootID, "root")
+	acquireErr := s.roots.acquire(ctx, rootID)
+	finishWait(acquireErr)
+	if acquireErr == nil {
 		defer s.roots.release(rootID)
 	} else {
-		return actool.Errorf("调度排队被取消: " + err.Error())
+		return actool.Errorf("调度排队被取消: " + acquireErr.Error())
 	}
 	ca := s.personalChatAgent(child)
 	if ca == nil {
@@ -602,8 +614,6 @@ func (s *Server) executeChild(run *delegationRun) actool.Result {
 	if budget > maxChildBudget {
 		budget = maxChildBudget
 	}
-	childBase, stopWatch := detachDeadline(run.base)
-	defer stopWatch()
 	runCtx, cancel := context.WithTimeoutCause(childBase, budget, agent.AbortDelegationBudget(budget))
 	defer cancel()
 	childCtx, stop := context.WithCancelCause(intercept.WithConvID(runCtx, child.ID))

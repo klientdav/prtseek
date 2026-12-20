@@ -1,8 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -178,6 +181,39 @@ func TestLiveRootsNilIsInert(t *testing.T) {
 	l.release(1)
 	if got := l.inUse(); got != 0 {
 		t.Fatalf("inUse = %d", got)
+	}
+}
+
+func TestLogSlotWaitReportsOutcomeWithoutRawErrors(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	for _, tt := range []struct {
+		err   error
+		state string
+	}{
+		{fmt.Errorf("private detail: %w", context.Canceled), "canceled"},
+		{context.DeadlineExceeded, "deadline_exceeded"},
+		{fmt.Errorf("private detail"), "failed"},
+	} {
+		output.Reset()
+		finish := logSlotWait(42, 7, "child")
+		finish(tt.err)
+		lines := output.String()
+		prefix := "[conversation-queue] conversation=42 root=7 slot=child state="
+		if !strings.Contains(lines, prefix+tt.state+" wait_ms=") {
+			t.Errorf("missing outcome %q", tt.state)
+		}
+		if strings.Contains(lines, "private detail") {
+			t.Error("queue log exposed the raw error")
+		}
+	}
+	output.Reset()
+	finish := logSlotWait(42, 7, "child")
+	finish(nil)
+	if output.Len() != 0 {
+		t.Error("immediate slot admission should not emit queue logs")
 	}
 }
 

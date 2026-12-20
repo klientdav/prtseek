@@ -771,9 +771,6 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	if s.m.pg != nil {
 		root = s.m.pg.ConversationRoot(c.ID)
 	}
-	if err := s.roots.acquire(ctx, root); err == nil {
-		defer s.roots.release(root)
-	}
 	defer func() {
 		cancel(agent.AbortChatTurnFinished)
 		s.chatMu.Lock()
@@ -781,6 +778,14 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		delete(s.chatCancel, busyKey)
 		s.chatMu.Unlock()
 	}()
+	finishWait := logSlotWait(c.ID, root, "root")
+	acquireErr := s.roots.acquire(ctx, root)
+	finishWait(acquireErr)
+	if acquireErr != nil {
+		_, _ = s.m.pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true, Summary: "会话排队未能开始：" + acquireErr.Error()})
+		return
+	}
+	defer s.roots.release(root)
 	language := inferPersonalLanguage(msg, s.personalConversationSettings(c.ID).ResponseLanguage)
 	if err := s.m.pg.SetPersonalConversationLanguage(c.ID, language); err != nil {
 		_, _ = s.m.pg.AppendConvActivity(c.ID, db.Activity{Kind: "text", IsError: true, Summary: "无法保存本次会话语言设置，请稍后再试。"})

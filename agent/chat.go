@@ -295,6 +295,10 @@ func CTFSessionTools(agentKey string) []actool.CoreTool {
 	// inspect_binary：一次调用回答「这是什么文件」。Reverse/Pwn/Forensics/Misc 的
 	// 第一步都是识别未知附件，而它返回的是压缩摘要而不是四份原始 dump。
 	out = append(out, tNewInspectBinary())
+	// challenge_fingerprint：在 inspect_binary 之后回答「往哪走」。它把格式/熵/
+	// 数字画像映射成先验假设与最便宜的判别实验；neuron_shuffle 那种「926 个唯一值
+	// 摆在眼前却去穷举置换」的错路，靠它拦在第一分钟。
+	out = append(out, tNewChallengeFingerprint())
 	// run_python：写脚本 + 执行 + 回结果，一次调用代替三次往返。CTF 里 crypto/
 	// reverse/misc 大量是「写个 solve.py 跑一下」。
 	out = append(out, tNewRunPython())

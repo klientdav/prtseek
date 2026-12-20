@@ -3,8 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 // firstNonEmpty trims the result payload to the JSON body.
@@ -117,5 +120,64 @@ func TestVerifyFlagMalformedIsInvalid(t *testing.T) {
 	}
 	if res.Verified || res.Status != "invalid" {
 		t.Errorf("got verified=%v status=%q, want false/invalid", res.Verified, res.Status)
+	}
+}
+
+func TestVerifyFlagMismatchDoesNotDiscloseExpectedAnswer(t *testing.T) {
+	d, err := db.Open(filepath.Join(t.TempDir(), "verify.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	id, err := d.CreateExploration("test", "verify an answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := d.Exploration(id)
+	const expected = "flag{fixture_expected_answer}"
+	if _, err := ts.AddNode(db.KindGoal, map[string]any{"summary": expected}, 0, "open", "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	tool := (&ToolSet{ts: ts, worker: "test"}).verifyFlag()
+	call := func(flag string) (string, bool, string) {
+		t.Helper()
+		in, err := json.Marshal(map[string]string{"flag": flag})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := tool.Call(t.Context(), in, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := out.Flatten()
+		var res struct {
+			Verified bool   `json:"verified"`
+			Status   string `json:"status"`
+		}
+		if err := json.Unmarshal([]byte(body), &res); err != nil {
+			t.Fatal(err)
+		}
+		return body, res.Verified, res.Status
+	}
+
+	body, verified, status := call("flag{fixture_wrong_answer}")
+	if verified || status != "candidate" {
+		t.Fatalf("got verified=%t status=%q, want false/candidate", verified, status)
+	}
+	if strings.Contains(body, expected) {
+		t.Error("mismatch response disclosed the expected answer")
+	}
+	facts, err := ts.ListByKind(db.KindFact, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 1 {
+		t.Fatalf("got %d facts, want one verification record", len(facts))
+	}
+	if strings.Contains(string(facts[0].Payload), expected) {
+		t.Error("persisted mismatch record disclosed the expected answer")
+	}
+	if _, verified, status := call(expected); !verified || status != "verified" {
+		t.Errorf("exact match: got verified=%t status=%q, want true/verified", verified, status)
 	}
 }
